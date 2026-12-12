@@ -26,13 +26,18 @@ export interface Stage {
   active: boolean;
 }
 
+export type FenceKind = 'fence' | 'queue' | 'vip_queue';
+
 export interface Fence {
   id: string;
   points: Vec2[];
   vip?: boolean;
+  kind?: FenceKind;
 }
 
 export type GuardMode = 'throttle' | 'redirect';
+
+export type GuardRole = 'security' | 'medic';
 
 export interface Guard {
   id: string;
@@ -45,6 +50,7 @@ export interface Guard {
   queue_capacity?: number;
   mobile?: boolean;
   patrol_route?: Vec2[];
+  role?: GuardRole;
 }
 
 export interface AdSpot {
@@ -72,6 +78,15 @@ export interface Gate {
   spawn_rate: number;
 }
 
+export type FestivalScenario =
+  | 'normal'
+  | 'headliner_rush'
+  | 'weather_storm'
+  | 'stage_changeover'
+  | 'panic_stampede'
+  | 'heatwave'
+  | 'vip_spillover';
+
 export interface SimConfig {
   target_crowd_size: number;
   difficult_ratio: number;
@@ -80,6 +95,14 @@ export interface SimConfig {
   injury_exposure_seconds: number;
   speed_multiplier: number;
   exploration_mode?: boolean;
+  scenario?: FestivalScenario;
+}
+
+export interface Road {
+  id: string;
+  name: string;
+  points: Vec2[];
+  width: number;
 }
 
 export interface LandParcel {
@@ -95,10 +118,18 @@ export interface FestivalLayout {
   lands?: LandParcel[];
   stages: Stage[];
   fences: Fence[];
+  roads?: Road[];
   guards: Guard[];
   ad_spots: AdSpot[];
   gates: Gate[];
   config: SimConfig;
+}
+
+export interface IncidentMarker {
+  x: number;
+  y: number;
+  kind: string;
+  radius: number;
 }
 
 export interface InjuryHotspot {
@@ -127,10 +158,12 @@ export interface TelemetrySnapshot {
   running: boolean;
   evacuating: boolean;
   exploration_mode?: boolean;
+  scenario?: FestivalScenario;
   total_agents: number;
   vip_count?: number;
   queued_count: number;
   injured_count: number;
+  treated_count?: number;
   at_risk_count: number;
   peak_density: number;
   ad_spot_visits: number;
@@ -138,9 +171,14 @@ export interface TelemetrySnapshot {
   ad_spot_visits_difficult: number;
   currently_at_ad_spots: number;
   safety_score: number;
+  enjoyment_index?: number;
+  early_leavers?: number;
+  active_incidents?: number;
+  incident_markers?: IncidentMarker[];
   injury_hotspots: InjuryHotspot[];
   stage_counts: EntityCount[];
   ad_spot_counts: EntityCount[];
+  entrance_counts?: EntityCount[];
 }
 
 export interface SimFrame {
@@ -169,12 +207,14 @@ export type EditorTool =
   | 'pan'
   | 'land'
   | 'fence'
+  | 'road'
   | 'stage_main'
   | 'stage_second'
   | 'stage_tent'
   | 'stage_vip'
   | 'guard_throttle'
   | 'guard_redirect'
+  | 'guard_medic'
   | 'ad_spot'
   | 'gate_entrance'
   | 'gate_vip'

@@ -1,4 +1,5 @@
 import { Plus, RotateCcw, RotateCw, Scissors, Trash2, X } from 'lucide-react';
+import { simClient } from '../services/simClient';
 import { useFestivalStore } from '../store/useFestivalStore';
 import { CadSlider, CadStepper } from './CadControls';
 
@@ -28,7 +29,9 @@ export function InspectorPanel() {
     deleteLand,
     updateStage,
     updateFence,
+    updateFenceMeta,
     deleteFenceEdge,
+    updateRoad,
     updateGuard,
     updateAdSpot,
     updateGate,
@@ -47,6 +50,7 @@ export function InspectorPanel() {
   const adSpot = layout.ad_spots.find((a) => a.id === selectedId);
   const gate = layout.gates.find((g) => g.id === selectedId);
   const fence = layout.fences.find((f) => f.id === selectedId);
+  const road = (layout.roads ?? []).find((r) => r.id === selectedId);
   const selectedLand =
     layout.lands?.find((l) => l.id === selectedId) ??
     (selectedId === '__site_boundary__' && layout.lands?.[0] ? layout.lands[0] : undefined);
@@ -203,8 +207,18 @@ export function InspectorPanel() {
                     : adSpot
                       ? 'Advertised Spot'
                       : gate
-                        ? 'Gate'
-                        : 'Fence'}
+                        ? gate.kind === 'vip_entrance'
+                          ? 'VIP Queue'
+                          : gate.kind === 'exit'
+                            ? 'Exit'
+                            : 'Queue'
+                        : road
+                          ? 'Road / Walkway'
+                          : fence?.kind === 'vip_queue'
+                          ? 'VIP Queue'
+                          : fence?.kind === 'queue'
+                            ? 'Queue'
+                            : 'Fence'}
             </h2>
             <div className="flex items-center gap-1">
               <button
@@ -703,8 +717,12 @@ export function InspectorPanel() {
               </div>
               {(gate.kind === 'entrance' || gate.kind === 'vip_entrance') && (
                 <CadSlider
-                  label={gate.kind === 'vip_entrance' ? 'VIP Spawn Rate (0 = Checkpoint Only)' : 'Arrival Rate'}
-                  displayValue={`${gate.spawn_rate} p/s`}
+                  label={
+                    gate.kind === 'vip_entrance'
+                      ? 'VIP Spawn Rate (0 = 1-by-1 VIP Checkpoint)'
+                      : 'Arrival Rate (0 = 1-by-1 Queue Checkpoint)'
+                  }
+                  displayValue={gate.spawn_rate <= 0 ? '1-by-1' : `${gate.spawn_rate} p/s`}
                   value={gate.spawn_rate}
                   min={0}
                   max={120}
@@ -726,8 +744,106 @@ export function InspectorPanel() {
             </div>
           )}
 
+          {road && (
+            <div className="space-y-3 text-xs">
+              <label className="block">
+                <span className="text-[10px] text-[#8e8e93]">Road Name</span>
+                <input
+                  value={road.name}
+                  onChange={(e) => updateRoad(road.id, { name: e.target.value })}
+                  className={inputClass}
+                />
+              </label>
+              <div>
+                <div className="flex justify-between text-[10px] text-[#8e8e93] mb-1">
+                  <span>Width</span>
+                  <span className="font-mono text-white">{road.width}m</span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={20}
+                  step={1}
+                  value={road.width}
+                  onChange={(e) => updateRoad(road.id, { width: Number(e.target.value) })}
+                  className="w-full accent-slate-300"
+                />
+              </div>
+              <div className="text-[11px] text-[#9e9e9e]">
+                {road.points.length} pts ·{' '}
+                <strong className="text-white font-mono">
+                  {road.points
+                    .reduce((sum, pt, idx) => {
+                      if (idx === 0) return 0;
+                      const prev = road.points[idx - 1];
+                      return sum + Math.hypot(pt.x - prev.x, pt.y - prev.y);
+                    }, 0)
+                    .toFixed(1)}
+                  m
+                </strong>
+              </div>
+            </div>
+          )}
+
           {fence && (
             <div className="space-y-3 text-xs">
+              <div>
+                <label className="text-[10px] text-[#8e8e93] block mb-1">Edge Type</label>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { k: 'fence', label: 'Fence', activeCls: 'bg-zinc-600/40 text-white border-zinc-400' },
+                      { k: 'queue', label: 'Queue', activeCls: 'bg-emerald-600/30 text-emerald-300 border-emerald-500' },
+                      { k: 'vip_queue', label: 'VIP Queue', activeCls: 'bg-amber-600/30 text-amber-300 border-amber-500' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (fence.kind ?? 'fence') === opt.k;
+                    return (
+                      <button
+                        key={opt.k}
+                        onClick={() => updateFenceMeta(fence.id, { kind: opt.k, vip: opt.k === 'vip_queue' })}
+                        className={`py-1 rounded-sm border text-[10px] font-medium transition ${
+                          active
+                            ? opt.activeCls
+                            : 'bg-[#2a2a2c] text-[#9e9e9e] border-[#3a3a3d] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {(fence.kind === 'queue' || fence.kind === 'vip_queue') && fence.points.length >= 2 && (() => {
+                const a = fence.points[0];
+                const b = fence.points[fence.points.length - 1];
+                const len = Math.hypot(b.x - a.x, b.y - a.y);
+                const cap = Math.max(5, Math.round(len * 3));
+                const lanes = Math.max(1, Math.min(8, Math.floor(len / 2.5)));
+                return (
+                  <div className="p-2 rounded-sm bg-[#252527] border border-[#3a3a3d] flex items-center justify-between">
+                    <div className="text-[11px] text-[#cccccc]">
+                      Capacity: <strong className="text-white font-mono">{cap}</strong> ppl{' '}
+                      <span className="text-[#8e8e93]">({lanes} {lanes === 1 ? 'lane' : 'lanes'})</span>
+                    </div>
+                    <button
+                      onClick={() => {
+                        const dx = b.x - a.x;
+                        const dy = b.y - a.y;
+                        const cur = Math.hypot(dx, dy) || 1;
+                        const nextB = {
+                          x: Math.round((a.x + (dx / cur) * 5) * 10) / 10,
+                          y: Math.round((a.y + (dy / cur) * 5) * 10) / 10,
+                        };
+                        updateFence(fence.id, [a, nextB]);
+                      }}
+                      className="px-2 py-0.5 rounded-sm bg-[#323234] hover:bg-[#3e3e42] text-[10px] text-emerald-300 font-mono"
+                    >
+                      Set 5m
+                    </button>
+                  </div>
+                );
+              })()}
               <div className="flex items-center justify-between text-[#9e9e9e]">
                 <span>
                   {fence.points.length} pts ·{' '}
@@ -823,7 +939,10 @@ export function InspectorPanel() {
             min={200}
             max={4000}
             step={100}
-            onChange={(target_crowd_size) => updateConfig({ target_crowd_size })}
+            onChange={(target_crowd_size) => {
+              updateConfig({ target_crowd_size });
+              simClient.updateConfig({ ...layout.config, target_crowd_size });
+            }}
           />
 
           <div className="space-y-1">

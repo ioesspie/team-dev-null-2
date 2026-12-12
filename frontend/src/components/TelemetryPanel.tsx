@@ -21,10 +21,14 @@ export function TelemetryPanel() {
   const isExploring = telemetry?.exploration_mode ?? Boolean(layout.config.exploration_mode);
 
   const injured = telemetry?.injured_count ?? 0;
+  const treated = telemetry?.treated_count ?? 0;
   const atRisk = telemetry?.at_risk_count ?? 0;
   const queued = telemetry?.queued_count ?? 0;
   const peakDensity = telemetry?.peak_density ?? 0;
   const safetyScore = telemetry?.safety_score ?? 100;
+  const enjoymentIndex = telemetry?.enjoyment_index ?? 80;
+  const earlyLeavers = telemetry?.early_leavers ?? 0;
+  const activeIncidents = telemetry?.active_incidents ?? 0;
   const totalAgents = telemetry?.total_agents ?? 0;
   const adVisits = telemetry?.ad_spot_visits ?? 0;
   const festivalTime = telemetry?.festival_time ?? '14:00';
@@ -35,6 +39,13 @@ export function TelemetryPanel() {
     safetyScore >= 80
       ? 'text-emerald-400'
       : safetyScore >= 50
+        ? 'text-amber-400'
+        : 'text-red-400';
+
+  const enjoymentColor =
+    enjoymentIndex >= 70
+      ? 'text-emerald-400'
+      : enjoymentIndex >= 45
         ? 'text-amber-400'
         : 'text-red-400';
 
@@ -76,6 +87,38 @@ export function TelemetryPanel() {
         </div>
       </div>
 
+      {/* Enjoyment Index & Incidents Banner */}
+      <div className="rounded-sm border border-[#363638] bg-[#1e1e1e] p-2.5 space-y-1.5">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a]">
+              Enjoyment Index
+            </div>
+            <div className={`text-xl font-bold font-mono mt-0.5 ${enjoymentColor}`}>
+              {enjoymentIndex}%
+            </div>
+          </div>
+          <div className="text-right text-[11px] font-mono space-y-0.5">
+            <div className={activeIncidents > 0 ? 'text-amber-300 font-semibold' : 'text-[#8a8a8a]'}>
+              {activeIncidents} {activeIncidents === 1 ? 'incident' : 'incidents'}
+            </div>
+            <div className="text-[#9e9e9e] text-[10px]">{earlyLeavers} left early</div>
+          </div>
+        </div>
+        <div className="h-1.5 w-full rounded-full bg-[#2a2a2d] overflow-hidden">
+          <div
+            className={`h-full transition-all duration-300 ${
+              enjoymentIndex >= 70
+                ? 'bg-emerald-400'
+                : enjoymentIndex >= 45
+                  ? 'bg-amber-400'
+                  : 'bg-red-400'
+            }`}
+            style={{ width: `${enjoymentIndex}%` }}
+          />
+        </div>
+      </div>
+
       {/* KPI Grid */}
       <div className="grid grid-cols-2 gap-2">
         <div
@@ -91,6 +134,11 @@ export function TelemetryPanel() {
           </div>
           <div className={`text-lg font-bold font-mono mt-0.5 ${injured > 0 ? 'text-red-400' : 'text-[#e0e0e0]'}`}>
             {injured}
+            {treated > 0 && (
+              <span className="ml-1.5 text-[10px] font-normal text-emerald-400">
+                ({treated} helped)
+              </span>
+            )}
           </div>
         </div>
 

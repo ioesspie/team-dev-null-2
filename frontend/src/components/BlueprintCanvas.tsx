@@ -3,17 +3,74 @@ import { simClient } from '../services/simClient';
 import { useFestivalStore } from '../store/useFestivalStore';
 import type { FestivalLayout, Vec2 } from '../types/festival';
 import {
+  canMergeFenceNodes,
   gateOverlapsObjects,
   layoutGroupValid,
   pointOverlapsOtherObjects,
   stageFitsInLand,
 } from '../utils/geometry';
+import {
+  type CadGuidesState,
+  detectParallelRotation,
+  detectParallelSegment,
+  detectVertexSymmetry,
+  getStageWorldPolygon,
+} from '../utils/cadGuides';
 
 interface ViewTransform {
   offsetX: number;
   offsetY: number;
   scale: number; // pixels per meter
 }
+
+// Precomputed 256-entry RGBA thermal LUT (raw = density * 32.0) — sensitive ramp reaching vivid red earlier
+const HEATMAP_RGBA_LUT = (() => {
+  const lut = new Uint8ClampedArray(256 * 4);
+  for (let raw = 1; raw < 256; raw++) {
+    const d = raw / 32.0; // people / m^2
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let a = 0;
+    if (d < 0.35) {
+      const t = d / 0.35;
+      r = Math.round(14 + t * 20);
+      g = Math.round(115 + t * 96);
+      b = Math.round(215 + t * 23);
+      a = Math.round(45 + t * 95);
+    } else if (d < 0.85) {
+      const t = (d - 0.35) / 0.5;
+      r = Math.round(34 + t * 18);
+      g = Math.round(211 + t * 15);
+      b = Math.round(238 - t * 110);
+      a = Math.round(140 + t * 42);
+    } else if (d < 1.45) {
+      const t = (d - 0.85) / 0.6;
+      r = Math.round(52 + t * 198);
+      g = Math.round(226 - t * 22);
+      b = Math.round(128 - t * 107);
+      a = Math.round(182 + t * 28);
+    } else if (d < 2.15) {
+      const t = (d - 1.45) / 0.7;
+      r = Math.round(250 - t * 5);
+      g = Math.round(204 - t * 124);
+      b = Math.round(21 - t * 11);
+      a = Math.round(210 + t * 24);
+    } else {
+      const t = Math.min(1, (d - 2.15) / 0.85);
+      r = Math.round(245 - t * 15);
+      g = Math.round(80 - t * 68);
+      b = Math.round(10 + t * 14);
+      a = Math.round(234 + t * 21);
+    }
+    const idx = raw * 4;
+    lut[idx] = r;
+    lut[idx + 1] = g;
+    lut[idx + 2] = b;
+    lut[idx + 3] = a;
+  }
+  return lut;
+})();
 
 function uid(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 7)}`;
@@ -277,7 +334,8 @@ function pointHitsAnyObstacle(pt: Vec2, layout: FestivalLayout): boolean {
     if (Math.hypot(pt.x - a.x, pt.y - a.y) <= 2.0) return true;
   }
   for (const g of layout.gates) {
-    if (Math.hypot(pt.x - g.x, pt.y - g.y) <= 1.8) return true;
+    // Allow fences to connect to gate end posts; only block landing directly in the center opening
+    if (Math.hypot(pt.x - g.x, pt.y - g.y) <= 1.0) return true;
   }
   return false;
 }
@@ -314,7 +372,8 @@ function segmentHitsAnyObject(a: Vec2, b: Vec2, layout: FestivalLayout): boolean
     if (distToSegment({ x: ad.x, y: ad.y }, a, b) <= 2.0) return true;
   }
   for (const gt of layout.gates) {
-    if (distToSegment({ x: gt.x, y: gt.y }, a, b) <= 1.8) return true;
+    // Allow fences to connect cleanly to gate end posts without cutting across the central doorway
+    if (distToSegment({ x: gt.x, y: gt.y }, a, b) <= 1.0) return true;
   }
   return false;
 }
@@ -532,6 +591,12 @@ function hitTest(layout: FestivalLayout, pt: Vec2, edgeTol: number): string | nu
   if (edgeHit) return edgeHit.fenceId;
   const landHit = hitTestLandParcel(layout, pt, edgeTol);
   if (landHit) return landHit;
+  for (const r of layout.roads ?? []) {
+    const halfW = Math.max(edgeTol, (r.width ?? 6) * 0.5);
+    for (let i = 0; i < r.points.length - 1; i++) {
+      if (distToSegment(pt, r.points[i], r.points[i + 1]) <= halfW) return r.id;
+    }
+  }
   return null;
 }
 
@@ -544,6 +609,23 @@ function findEndpointSnap(layout: FestivalLayout, pt: Vec2, tol: number): Vec2 |
       if (d < bestD) {
         bestD = d;
         best = { x: v.x, y: v.y };
+      }
+    }
+  }
+  // Also snap to both end posts of Queue & VIP Queue gates so fences connect seamlessly!
+  for (const g of layout.gates) {
+    if (g.kind === 'exit') continue;
+    const halfW = g.width / 2;
+    const rot = g.rotation ?? 0;
+    const dx = -Math.sin(rot) * halfW;
+    const dy = Math.cos(rot) * halfW;
+    const endA = { x: g.x - dx, y: g.y - dy };
+    const endB = { x: g.x + dx, y: g.y + dy };
+    for (const ep of [endA, endB]) {
+      const d = Math.hypot(pt.x - ep.x, pt.y - ep.y);
+      if (d < bestD) {
+        bestD = d;
+        best = { x: ep.x, y: ep.y };
       }
     }
   }
@@ -640,6 +722,11 @@ export function BlueprintCanvas() {
     origLayout: FestivalLayout;
   } | null>(null);
   const marqueeRef = useRef<{ start: Vec2; current: Vec2; additive: boolean } | null>(null);
+  const heatmapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const heatmapImgRef = useRef<ImageData | null>(null);
+  const heatmapBufARef = useRef<Float32Array>(new Float32Array(0));
+  const heatmapBufBRef = useRef<Float32Array>(new Float32Array(0));
+  const heatmapLastFrameRef = useRef<unknown>(null);
   const draggingFenceVertexRef = useRef<{
     fenceId: string;
     vertexIdx: number;
@@ -662,10 +749,13 @@ export function BlueprintCanvas() {
   const fenceDraftRef = useRef<Vec2[]>([]);
   const appendFenceTargetRef = useRef<{ fenceId: string; end: 'start' | 'end' } | null>(null);
   const landDraftRef = useRef<Vec2[]>([]);
+  const roadDraftRef = useRef<Vec2[]>([]);
 
   const hoverScreenRef = useRef<Vec2 | null>(null);
   const hoverWorldRef = useRef<Vec2 | null>(null);
   const osnapPointRef = useRef<Vec2 | null>(null);
+  const cadGuidesRef = useRef<CadGuidesState>({ parallel: null, symmetry: null });
+  const dragBeforeLayoutRef = useRef<{ layout: FestivalLayout; pastLen: number } | null>(null);
   const hoverEdgeRef = useRef<{ fenceId: string; edgeIndex: number } | null>(null);
   const hoverNodeRef = useRef<{
     kind: 'fence' | 'land' | 'stage';
@@ -735,24 +825,50 @@ export function BlueprintCanvas() {
     }
     fenceDraftRef.current = [];
     appendFenceTargetRef.current = null;
+    cadGuidesRef.current = { parallel: null, symmetry: null };
 
     if (landDraftRef.current.length >= 3) {
       store.addLand([...landDraftRef.current]);
-      store.setActiveTool('select');
     }
     landDraftRef.current = [];
+    if (roadDraftRef.current.length >= 2) {
+      const deduped: Vec2[] = [];
+      for (const p of roadDraftRef.current) {
+        const prev = deduped[deduped.length - 1];
+        if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.2) {
+          deduped.push(p);
+        }
+      }
+      if (deduped.length >= 2) {
+        store.addRoad({
+          id: uid('road'),
+          name: `Road ${(store.layout.roads?.length ?? 0) + 1}`,
+          points: deduped,
+          width: 6,
+        });
+      }
+    }
+    roadDraftRef.current = [];
     setDraftCount(0);
     if (switchToSelect) {
       store.setActiveTool('select');
     }
   };
 
-  // Auto-commit any active draft if user switches away from fence/land tool
+  // Auto-commit any active draft if user switches away from fence/queue/land tool
   useEffect(() => {
-    if (activeTool !== 'fence' && fenceDraftRef.current.length > 0) {
+    if (
+      activeTool !== 'fence' &&
+      activeTool !== 'gate_entrance' &&
+      activeTool !== 'gate_vip' &&
+      fenceDraftRef.current.length > 0
+    ) {
       commitActiveDraft(false);
     }
     if (activeTool !== 'land' && landDraftRef.current.length > 0) {
+      commitActiveDraft(false);
+    }
+    if (activeTool !== 'road' && roadDraftRef.current.length > 0) {
       commitActiveDraft(false);
     }
   }, [activeTool]);
@@ -890,11 +1006,17 @@ export function BlueprintCanvas() {
           useFestivalStore.getState().setEditingRouteGuardId(null);
           return;
         }
-        if (fenceDraftRef.current.length > 0 || landDraftRef.current.length > 0) {
+        if (
+          fenceDraftRef.current.length > 0 ||
+          landDraftRef.current.length > 0 ||
+          roadDraftRef.current.length > 0
+        ) {
           e.stopImmediatePropagation();
           fenceDraftRef.current = [];
           appendFenceTargetRef.current = null;
           landDraftRef.current = [];
+          roadDraftRef.current = [];
+          cadGuidesRef.current = { parallel: null, symmetry: null };
           setDraftCount(0);
           return;
         }
@@ -1124,6 +1246,65 @@ export function BlueprintCanvas() {
             }
           }
         }
+      }
+
+      // Roads / Walkways (3-pass seamless union so intersecting roads fuse cleanly into continuous junctions!)
+      const allRoads = (layout.roads ?? []).filter((rd) => rd.points.length >= 2);
+      if (allRoads.length > 0) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        const traceRoad = (pts: Vec2[]) => {
+          ctx.beginPath();
+          ctx.moveTo(offsetX + pts[0].x * scale, offsetY - pts[0].y * scale);
+          for (let i = 1; i < pts.length; i++) {
+            ctx.lineTo(offsetX + pts[i].x * scale, offsetY - pts[i].y * scale);
+          }
+        };
+
+        // Pass 1: All outer kerbs / selection borders first
+        for (const rd of allRoads) {
+          const selected = selectedSet.has(rd.id);
+          const roadPx = Math.max(6, (rd.width ?? 6) * scale);
+          traceRoad(rd.points);
+          ctx.strokeStyle = selected ? '#38bdf8' : '#475569';
+          ctx.lineWidth = roadPx + (selected ? 4 : 2);
+          ctx.stroke();
+        }
+
+        // Pass 2: All asphalt surfaces on top of all kerbs — intersecting roads unite with zero seam!
+        for (const rd of allRoads) {
+          const selected = selectedSet.has(rd.id);
+          const roadPx = Math.max(6, (rd.width ?? 6) * scale);
+          traceRoad(rd.points);
+          ctx.strokeStyle = selected ? '#334155' : '#2b2f38';
+          ctx.lineWidth = roadPx;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Active Road Draft Preview (under objects, never blocked!)
+      if (mode === 'edit' && roadDraftRef.current.length > 0) {
+        const pts = roadDraftRef.current;
+        const hover = hoverWorldRef.current;
+        const roadPx = Math.max(6, 6 * scale);
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(offsetX + pts[0].x * scale, offsetY - pts[0].y * scale);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(offsetX + pts[i].x * scale, offsetY - pts[i].y * scale);
+        }
+        if (hover) {
+          ctx.lineTo(offsetX + hover.x * scale, offsetY - hover.y * scale);
+        }
+        ctx.strokeStyle = 'rgba(71, 85, 105, 0.55)';
+        ctx.lineWidth = roadPx;
+        ctx.stroke();
+        ctx.restore();
       }
 
       // Active Land Boundary Draft Preview
@@ -1433,20 +1614,25 @@ export function BlueprintCanvas() {
           ctx.setLineDash([]);
         }
 
+        const isMedic = g.role === 'medic';
         if (showZones || mode === 'edit') {
           ctx.beginPath();
           ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(34, 211, 238, 0.06)';
+          ctx.fillStyle = isMedic ? 'rgba(244, 63, 94, 0.07)' : 'rgba(34, 211, 238, 0.06)';
           ctx.fill();
           ctx.setLineDash([4, 3]);
-          ctx.strokeStyle = selected ? '#ffffff' : 'rgba(34, 211, 238, 0.45)';
+          ctx.strokeStyle = selected
+            ? '#ffffff'
+            : isMedic
+              ? 'rgba(244, 63, 94, 0.5)'
+              : 'rgba(34, 211, 238, 0.45)';
           ctx.lineWidth = 1.1;
           ctx.stroke();
           ctx.setLineDash([]);
         }
 
-        // Redirect vector arrow (draggable tip when selected!)
-        if (g.mode === 'redirect') {
+        // Redirect vector arrow (security guards only; medics seek injured automatically)
+        if (!isMedic && g.mode === 'redirect') {
           const arrowLen = Math.max(20, rPx * 0.72);
           const tx = cx + Math.cos(g.redirect_angle) * arrowLen;
           const ty = cy - Math.sin(g.redirect_angle) * arrowLen;
@@ -1483,19 +1669,35 @@ export function BlueprintCanvas() {
           }
         }
 
-        // Diamond tactical guard marker
+        // Tactical guard diamond OR medical red/white cross badge for Medics
         const dr = Math.max(6.5, 1.25 * scale);
-        ctx.beginPath();
-        ctx.moveTo(cx, cy - dr);
-        ctx.lineTo(cx + dr, cy);
-        ctx.lineTo(cx, cy + dr);
-        ctx.lineTo(cx - dr, cy);
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(6, 182, 212, 0.25)';
-        ctx.fill();
-        ctx.strokeStyle = selected ? '#ffffff' : '#22d3ee';
-        ctx.lineWidth = selected ? 2 : 1.5;
-        ctx.stroke();
+        if (isMedic) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, dr, 0, Math.PI * 2);
+          ctx.fillStyle = '#e11d48';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : '#fda4af';
+          ctx.lineWidth = selected ? 2.2 : 1.5;
+          ctx.stroke();
+          // Crisp white medical cross
+          const arm = dr * 0.55;
+          const thick = Math.max(2, dr * 0.28);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(cx - arm, cy - thick / 2, arm * 2, thick);
+          ctx.fillRect(cx - thick / 2, cy - arm, thick, arm * 2);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - dr);
+          ctx.lineTo(cx + dr, cy);
+          ctx.lineTo(cx, cy + dr);
+          ctx.lineTo(cx - dr, cy);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(6, 182, 212, 0.25)';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : '#22d3ee';
+          ctx.lineWidth = selected ? 2 : 1.5;
+          ctx.stroke();
+        }
 
         // Radius resize handle when selected in Modify Mode
         if (singleSelected && isModifyMode) {
@@ -1512,17 +1714,19 @@ export function BlueprintCanvas() {
         }
 
         const isMobile = g.mobile ?? true;
-        ctx.fillStyle = '#a5f3fc';
+        ctx.fillStyle = isMedic ? '#fda4af' : '#a5f3fc';
         ctx.font = '600 9px ui-monospace, monospace';
         ctx.textAlign = 'center';
         ctx.fillText(
-          isMobile
-            ? g.mode === 'redirect'
-              ? 'PATROL [DIR]'
-              : 'PATROL [THR]'
-            : g.mode === 'redirect'
-              ? 'STATIC [DIR]'
-              : 'STATIC [THR]',
+          isMedic
+            ? 'MEDIC'
+            : isMobile
+              ? g.mode === 'redirect'
+                ? 'PATROL [DIR]'
+                : 'PATROL [THR]'
+              : g.mode === 'redirect'
+                ? 'STATIC [DIR]'
+                : 'STATIC [THR]',
           cx,
           cy + dr + 11,
         );
@@ -1678,75 +1882,131 @@ export function BlueprintCanvas() {
         ctx.restore();
       }
 
-      // Gates (Rotatable Architectural Opening Schematic + Width & Rotation Handles)
+      // Gates: Fence-like Queues, VIP Queues, and Off-Map Exit Portals
+      const entryCountById = new Map<string, number>();
+      if (telemetry?.entrance_counts) {
+        for (const ec of telemetry.entrance_counts) {
+          entryCountById.set(ec.id, ec.count);
+        }
+      }
+
       for (const g of layout.gates) {
         const cx = offsetX + g.x * scale;
         const cy = offsetY - g.y * scale;
         const rot = g.rotation ?? 0;
         const selected = selectedSet.has(g.id);
         const singleSelected = selectedId === g.id;
-        const halfH = Math.max(8, (g.width * scale) / 2);
-        const barW = Math.max(5, scale * 0.7);
-        const accent =
-          g.kind === 'queue'
-            ? '#a855f7'
-            : g.kind === 'vip_entrance'
-              ? '#eab308'
-              : g.kind === 'entrance'
-                ? '#a3e635'
-                : '#fb7185';
+        const halfH = Math.max(10, (g.width * scale) / 2);
+        const isVipQ = g.kind === 'vip_entrance';
+        const isExit = g.kind === 'exit';
+        const accent = isVipQ ? '#eab308' : isExit ? '#fb7185' : '#22c55e';
 
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(-rot);
 
-        ctx.fillStyle =
-          g.kind === 'queue'
-            ? 'rgba(168, 85, 247, 0.2)'
-            : g.kind === 'vip_entrance'
-              ? 'rgba(234, 179, 8, 0.22)'
-              : g.kind === 'entrance'
-                ? 'rgba(163, 230, 53, 0.14)'
-                : 'rgba(251, 113, 133, 0.14)';
-        ctx.fillRect(-barW, -halfH, barW * 2, halfH * 2);
-
-        ctx.fillStyle = selected ? '#ffffff' : accent;
-        ctx.fillRect(-barW, -halfH - 2, barW * 2, 3);
-        ctx.fillRect(-barW, halfH - 1, barW * 2, 3);
-
-        ctx.beginPath();
-        ctx.setLineDash([3, 3]);
-        ctx.strokeStyle = selected ? '#ffffff' : accent;
-        ctx.lineWidth = 1.3;
-        ctx.moveTo(0, -halfH);
-        ctx.lineTo(0, halfH);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Single-file turnstile chute indicator & pass-through arrow for Queue Gates
-        if (g.kind === 'queue') {
-          const chuteLen = Math.max(14, scale * 2.4);
+        if (isExit) {
+          // Open Off-Map Exit Portal with outward arrows
+          const barW = Math.max(5, scale * 0.65);
+          ctx.fillStyle = 'rgba(251, 113, 133, 0.14)';
+          ctx.fillRect(-barW, -halfH, barW * 2, halfH * 2);
           ctx.beginPath();
-          ctx.strokeStyle = selected ? '#ffffff' : '#c084fc';
-          ctx.lineWidth = 1.4;
-          ctx.moveTo(-chuteLen, -3);
-          ctx.lineTo(chuteLen * 0.45, -3);
-          ctx.moveTo(-chuteLen, 3);
-          ctx.lineTo(chuteLen * 0.45, 3);
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = selected ? '#ffffff' : accent;
+          ctx.lineWidth = selected ? 2 : 1.4;
+          ctx.moveTo(0, -halfH);
+          ctx.lineTo(0, halfH);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Outward exit arrows pointing off-map (+X)
+          for (const ay of [-halfH * 0.4, 0, halfH * 0.4]) {
+            ctx.beginPath();
+            ctx.moveTo(-4, ay);
+            ctx.lineTo(8, ay);
+            ctx.strokeStyle = selected ? '#ffffff' : '#fda4af';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(11, ay);
+            ctx.lineTo(5, ay - 3);
+            ctx.lineTo(5, ay + 3);
+            ctx.closePath();
+            ctx.fillStyle = selected ? '#ffffff' : '#fda4af';
+            ctx.fill();
+          }
+        } else {
+          // Fence-like Queue (green) / VIP Queue (gold): solid fence wings on both sides + central gate chute
+          const gapH = Math.min(halfH * 0.48, Math.max(6, scale * 1.6));
+          const wingStroke = selected ? '#ffffff' : isVipQ ? '#eab308' : '#22c55e';
+          const tickStroke = selected ? '#ffffff' : isVipQ ? '#fde047' : '#4ade80';
+
+          // Subtle passage zone tint
+          ctx.fillStyle = isVipQ ? 'rgba(234, 179, 8, 0.14)' : 'rgba(34, 197, 94, 0.14)';
+          ctx.fillRect(-5, -gapH, 10, gapH * 2);
+
+          // Top & bottom solid fence wings
+          ctx.beginPath();
+          ctx.strokeStyle = wingStroke;
+          ctx.lineWidth = selected ? 3 : 2.6;
+          ctx.moveTo(0, -halfH);
+          ctx.lineTo(0, -gapH);
+          ctx.moveTo(0, gapH);
+          ctx.lineTo(0, halfH);
           ctx.stroke();
 
-          // Arrow pointing in pass-through direction (+X)
+          // Architectural fence post ticks along both wings
+          ctx.beginPath();
+          ctx.strokeStyle = tickStroke;
+          ctx.lineWidth = 1.3;
+          const wingLen = halfH - gapH;
+          const postCount = Math.max(1, Math.floor(wingLen / Math.max(8, scale * 2.5)));
+          for (let p = 0; p <= postCount; p++) {
+            const frac = p / postCount;
+            const yTop = -halfH + frac * wingLen;
+            const yBot = gapH + frac * wingLen;
+            ctx.moveTo(-3.5, yTop);
+            ctx.lineTo(3.5, yTop);
+            ctx.moveTo(-3.5, yBot);
+            ctx.lineTo(3.5, yBot);
+          }
+          ctx.stroke();
+
+          // Fence-connectable end post nodes at top & bottom ends
+          for (const ey of [-halfH, halfH]) {
+            ctx.beginPath();
+            ctx.arc(0, ey, 3.2, 0, Math.PI * 2);
+            ctx.fillStyle = selected ? '#ffffff' : tickStroke;
+            ctx.fill();
+          }
+
+          // Gate pillar caps flanking the opening
+          ctx.fillStyle = selected ? '#ffffff' : accent;
+          ctx.fillRect(-3, -gapH - 2, 6, 4);
+          ctx.fillRect(-3, gapH - 2, 6, 4);
+
+          // Central queue stanchion rails + entry arrow (+X)
+          const chuteLen = Math.max(12, scale * 2.1);
+          ctx.beginPath();
+          ctx.strokeStyle = selected ? '#ffffff' : accent;
+          ctx.lineWidth = 1.4;
+          ctx.moveTo(-chuteLen, -3.5);
+          ctx.lineTo(chuteLen * 0.45, -3.5);
+          ctx.moveTo(-chuteLen, 3.5);
+          ctx.lineTo(chuteLen * 0.45, 3.5);
+          ctx.stroke();
+
           ctx.beginPath();
           ctx.moveTo(chuteLen * 0.45 + 6, 0);
-          ctx.lineTo(chuteLen * 0.45 - 1, -4);
-          ctx.lineTo(chuteLen * 0.45 - 1, 4);
+          ctx.lineTo(chuteLen * 0.45 - 1, -3.5);
+          ctx.lineTo(chuteLen * 0.45 - 1, 3.5);
           ctx.closePath();
-          ctx.fillStyle = selected ? '#ffffff' : '#c084fc';
+          ctx.fillStyle = selected ? '#ffffff' : accent;
           ctx.fill();
         }
 
         if (singleSelected && isModifyMode) {
-          // Width handle on bottom pillar
+          // Width handle on bottom end
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(-4, halfH - 4, 8, 8);
           ctx.strokeStyle = accent;
@@ -1755,7 +2015,7 @@ export function BlueprintCanvas() {
         }
 
         if (singleSelected && isMoveOrModify) {
-          // Rotation handle above top pillar
+          // Rotation handle above top end
           const stemTop = -halfH - 16;
           ctx.beginPath();
           ctx.moveTo(0, -halfH);
@@ -1772,7 +2032,7 @@ export function BlueprintCanvas() {
           ctx.stroke();
         }
 
-        // Keep gate label upright regardless of gate rotation
+        // Keep gate label upright regardless of rotation
         ctx.save();
         ctx.translate(0, -halfH - 8);
         ctx.rotate(rot);
@@ -1780,10 +2040,14 @@ export function BlueprintCanvas() {
         ctx.font = '600 9px ui-monospace, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        const gateEntries = entryCountById.get(g.id);
+        const gateCountSuffix =
+          !isExit && (mode === 'simulate' || (gateEntries !== undefined && gateEntries > 0))
+            ? ` · ${gateEntries ?? 0} IN`
+            : '';
         ctx.fillText(
-          g.kind === 'queue'
-            ? 'QUEUE 1×1'
-            : `${g.kind === 'vip_entrance' ? 'VIP IN' : g.kind === 'entrance' ? 'IN' : 'EXIT'} ${g.width}m`,
+          (isVipQ ? `VIP QUEUE ${g.width}m` : isExit ? `EXIT ${g.width}m` : `QUEUE ${g.width}m`) +
+            gateCountSuffix,
           0,
           0,
         );
@@ -1814,7 +2078,9 @@ export function BlueprintCanvas() {
           const bx = offsetX + b.x * scale;
           const by = offsetY - b.y * scale;
 
-          const isVipFence = Boolean(f.vip);
+          const isQueueEdge = f.kind === 'queue';
+          const isVipQueueEdge = f.kind === 'vip_queue';
+          const isVipFence = Boolean(f.vip) || isVipQueueEdge;
           if (isSelectedEdge) {
             ctx.beginPath();
             ctx.moveTo(ax, ay);
@@ -1822,19 +2088,32 @@ export function BlueprintCanvas() {
             ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
             ctx.lineWidth = 9;
             ctx.stroke();
+          } else if (isQueueEdge || isVipQueueEdge) {
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            ctx.strokeStyle = isQueueEdge ? 'rgba(34, 197, 94, 0.24)' : 'rgba(234, 179, 8, 0.24)';
+            ctx.lineWidth = 8;
+            ctx.stroke();
           }
           ctx.beginPath();
           ctx.moveTo(ax, ay);
           ctx.lineTo(bx, by);
+          if (isQueueEdge || isVipQueueEdge) {
+            ctx.setLineDash([7, 4]);
+          }
           ctx.strokeStyle = isSelectedEdge
             ? '#38bdf8'
             : selected
               ? '#ffffff'
-              : isVipFence
-                ? '#eab308'
-                : '#d4d4d8';
-          ctx.lineWidth = isSelectedEdge ? 4 : selected ? 3 : isVipFence ? 2.6 : 2.2;
+              : isQueueEdge
+                ? '#22c55e'
+                : isVipFence
+                  ? '#eab308'
+                  : '#d4d4d8';
+          ctx.lineWidth = isSelectedEdge ? 4 : selected ? 3 : isQueueEdge || isVipFence ? 2.8 : 2.2;
           ctx.stroke();
+          ctx.setLineDash([]);
 
           // Architectural fence post tick marks every ~4m (strictly perpendicular in screen space)
           const segLen = Math.hypot(b.x - a.x, b.y - a.y);
@@ -1842,25 +2121,53 @@ export function BlueprintCanvas() {
           if (segLen > 1 && screenLen > 1 && scale >= 4) {
             const nx = -(by - ay) / screenLen;
             const ny = (bx - ax) / screenLen;
-            const ticks = Math.floor(segLen / 4);
+            const tickSpacing = isQueueEdge || isVipQueueEdge ? 2.2 : 4;
+            const tickHalf = isQueueEdge || isVipQueueEdge ? 5 : 3.5;
+            const ticks = Math.floor(segLen / tickSpacing);
             ctx.beginPath();
             ctx.strokeStyle = isSelectedEdge
               ? '#7dd3fc'
               : selected
                 ? '#ffffff'
-                : isVipFence
-                  ? '#fde047'
-                  : '#a1a1aa';
-            ctx.lineWidth = 1.2;
+                : isQueueEdge
+                  ? '#4ade80'
+                  : isVipFence
+                    ? '#fde047'
+                    : '#a1a1aa';
+            ctx.lineWidth = isQueueEdge || isVipQueueEdge ? 1.4 : 1.2;
             for (let t = 1; t <= ticks; t++) {
-              const frac = (t * 4) / segLen;
+              const frac = (t * tickSpacing) / segLen;
               if (frac >= 0.96) break;
               const tx = ax + (bx - ax) * frac;
               const ty = ay + (by - ay) * frac;
-              ctx.moveTo(tx - nx * 3.5, ty - ny * 3.5);
-              ctx.lineTo(tx + nx * 3.5, ty + ny * 3.5);
+              ctx.moveTo(tx - nx * tickHalf, ty - ny * tickHalf);
+              ctx.lineTo(tx + nx * tickHalf, ty + ny * tickHalf);
             }
             ctx.stroke();
+          }
+
+          // Crisp QUEUE / VIP QUEUE badge on queue gate edges (with live entrance count & length-based capacity)
+          if ((isQueueEdge || isVipQueueEdge) && screenLen > 16 && scale >= 3) {
+            const mx = (ax + bx) / 2;
+            const my = (ay + by) / 2;
+            const entries = entryCountById.get(f.id) ?? 0;
+            const cap = Math.max(5, Math.round(segLen * 3));
+            const baseLabel = isVipQueueEdge ? 'VIP QUEUE' : 'QUEUE';
+            const label =
+              mode === 'simulate' || entries > 0
+                ? `${baseLabel} · ${entries} (cap ${cap})`
+                : `${baseLabel} ${segLen.toFixed(1)}m · cap ${cap}`;
+            ctx.font = '700 9px ui-monospace, monospace';
+            const tw = ctx.measureText(label).width;
+            ctx.fillStyle = isVipQueueEdge ? 'rgba(66, 32, 6, 0.9)' : 'rgba(5, 46, 22, 0.9)';
+            ctx.fillRect(mx - tw / 2 - 5, my - 16, tw + 10, 13);
+            ctx.strokeStyle = isVipQueueEdge ? '#eab308' : '#22c55e';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(mx - tw / 2 - 5, my - 16, tw + 10, 13);
+            ctx.fillStyle = isVipQueueEdge ? '#fde047' : '#86efac';
+            ctx.textAlign = 'center';
+            ctx.fillText(label, mx, my - 6);
+            ctx.textAlign = 'start';
           }
 
           // Midpoint '+' split handle on hovered or selected fence edge in Edit Mode
@@ -1913,12 +2220,22 @@ export function BlueprintCanvas() {
             selectedEdge.fenceId === f.id &&
             (i === selectedEdge.edgeIndex || i === selectedEdge.edgeIndex + 1);
           const showHandle = (selected || onSelEdge) && mode === 'edit';
+          const isQueueNode = f.kind === 'queue';
+          const isVipQueueNode = f.kind === 'vip_queue';
           ctx.beginPath();
-          ctx.arc(px, py, showHandle ? 5.5 : 2.8, 0, Math.PI * 2);
-          ctx.fillStyle = showHandle ? '#ffffff' : onSelEdge ? '#7dd3fc' : '#fde68a';
+          ctx.arc(px, py, showHandle ? 5.5 : isQueueNode || isVipQueueNode ? 3.8 : 2.8, 0, Math.PI * 2);
+          ctx.fillStyle = showHandle
+            ? '#ffffff'
+            : onSelEdge
+              ? '#7dd3fc'
+              : isQueueNode
+                ? '#4ade80'
+                : isVipQueueNode
+                  ? '#fde047'
+                  : '#fde68a';
           ctx.fill();
           if (showHandle) {
-            ctx.strokeStyle = onSelEdge ? '#38bdf8' : '#f59e0b';
+            ctx.strokeStyle = onSelEdge ? '#38bdf8' : isQueueNode ? '#22c55e' : '#f59e0b';
             ctx.lineWidth = 2;
             ctx.stroke();
           }
@@ -1947,8 +2264,10 @@ export function BlueprintCanvas() {
         }
       }
 
-      // Active Fence Draft Preview (with live length + angle CAD readout + overlap check)
-      if (mode === 'edit' && activeTool === 'fence' && fenceDraftRef.current.length === 0) {
+      // Active Fence / Queue Draft Preview (with live length + angle CAD readout + overlap check)
+      const isQueueDrawTool = activeTool === 'gate_entrance' || activeTool === 'gate_vip';
+      const isVipQueueDrawTool = activeTool === 'gate_vip';
+      if (mode === 'edit' && (activeTool === 'fence' || isQueueDrawTool) && fenceDraftRef.current.length === 0) {
         const hover = hoverWorldRef.current;
         if (hover) {
           const nodeSnap = findEndpointSnap(layout, hover, 0.35);
@@ -1957,14 +2276,18 @@ export function BlueprintCanvas() {
             const ay = offsetY - nodeSnap.y * scale;
             ctx.beginPath();
             ctx.arc(ax, ay, 8, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
+            ctx.fillStyle = isQueueDrawTool
+              ? isVipQueueDrawTool
+                ? 'rgba(234, 179, 8, 0.25)'
+                : 'rgba(34, 197, 94, 0.25)'
+              : 'rgba(251, 191, 36, 0.22)';
             ctx.fill();
-            ctx.strokeStyle = '#fbbf24';
+            ctx.strokeStyle = isQueueDrawTool ? (isVipQueueDrawTool ? '#eab308' : '#22c55e') : '#fbbf24';
             ctx.lineWidth = 2.2;
             ctx.stroke();
-            ctx.fillStyle = '#fde68a';
+            ctx.fillStyle = isQueueDrawTool ? (isVipQueueDrawTool ? '#fde047' : '#86efac') : '#fde68a';
             ctx.font = '700 9px ui-monospace, monospace';
-            ctx.fillText('APPEND', ax + 10, ay - 6);
+            ctx.fillText(isQueueDrawTool ? 'NODE A' : 'APPEND', ax + 10, ay - 6);
           }
         }
       }
@@ -2033,14 +2356,19 @@ export function BlueprintCanvas() {
           }
         }
 
-        // Draw live preview segment (red if crossing/overlapping another fence)
+        // Draw live preview segment (green for Queue, gold for VIP Queue, amber for Fence, red if crossing)
         if (hover) {
           ctx.beginPath();
           ctx.moveTo(offsetX + last.x * scale, offsetY - last.y * scale);
           ctx.lineTo(offsetX + hover.x * scale, offsetY - hover.y * scale);
           ctx.setLineDash([6, 4]);
-          ctx.strokeStyle = overlapsFence ? '#ef4444' : '#fcd34d';
-          ctx.lineWidth = overlapsFence ? 2.8 : 2.2;
+          const draftColor = isQueueDrawTool
+            ? isVipQueueDrawTool
+              ? '#eab308'
+              : '#22c55e'
+            : '#fcd34d';
+          ctx.strokeStyle = overlapsFence ? '#ef4444' : draftColor;
+          ctx.lineWidth = overlapsFence ? 2.8 : isQueueDrawTool ? 2.8 : 2.2;
           ctx.stroke();
           ctx.setLineDash([]);
 
@@ -2048,10 +2376,30 @@ export function BlueprintCanvas() {
           const ang = Math.round((Math.atan2(hover.y - last.y, hover.x - last.x) * 180) / Math.PI);
           const mx = offsetX + ((last.x + hover.x) / 2) * scale;
           const my = offsetY - ((last.y + hover.y) / 2) * scale;
-          ctx.fillStyle = overlapsFence ? '#fca5a5' : '#e4e4e7';
+          if (isQueueDrawTool) {
+            // Subtle 5m default gate size reference ring around Node A
+            ctx.beginPath();
+            ctx.setLineDash([3, 4]);
+            ctx.arc(offsetX + last.x * scale, offsetY - last.y * scale, 5 * scale, 0, Math.PI * 2);
+            ctx.strokeStyle = isVipQueueDrawTool
+              ? 'rgba(234, 179, 8, 0.28)'
+              : 'rgba(34, 197, 94, 0.28)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          ctx.fillStyle = overlapsFence
+            ? '#fca5a5'
+            : isQueueDrawTool
+              ? isVipQueueDrawTool
+                ? '#fde047'
+                : '#86efac'
+              : '#e4e4e7';
           ctx.font = '600 11px ui-monospace, monospace';
+          const prefix = isQueueDrawTool ? (isVipQueueDrawTool ? 'VIP QUEUE ' : 'QUEUE ') : '';
+          const capSuffix = isQueueDrawTool ? ` · cap ${Math.max(5, Math.round(segLen * 3))}` : '';
           ctx.fillText(
-            overlapsFence ? 'BLOCKED' : `${segLen.toFixed(1)}m ∠${ang}°`,
+            overlapsFence ? 'BLOCKED' : `${prefix}${segLen.toFixed(1)}m ∠${ang}°${capSuffix}`,
             mx + 6,
             my - 6,
           );
@@ -2078,13 +2426,245 @@ export function BlueprintCanvas() {
       }
 
       // Green AutoCAD OSNAP Endpoint Indicator
-      if (mode === 'edit' && activeTool === 'fence' && osnapPointRef.current) {
+      if (
+        mode === 'edit' &&
+        (activeTool === 'fence' || activeTool === 'gate_entrance' || activeTool === 'gate_vip') &&
+        osnapPointRef.current
+      ) {
         const sp = osnapPointRef.current;
         const sx = offsetX + sp.x * scale;
         const sy = offsetY - sp.y * scale;
         ctx.strokeStyle = '#22c55e';
         ctx.lineWidth = 2;
         ctx.strokeRect(sx - 5, sy - 5, 10, 10);
+      }
+
+      // Live CAD Parallel & Vertex-Symmetry Guides (Edit Mode)
+      if (mode === 'edit') {
+        const { parallel, symmetry } = cadGuidesRef.current;
+        if (parallel) {
+          const rAx = offsetX + parallel.refA.x * scale;
+          const rAy = offsetY - parallel.refA.y * scale;
+          const rBx = offsetX + parallel.refB.x * scale;
+          const rBy = offsetY - parallel.refB.y * scale;
+          const aAx = offsetX + parallel.activeA.x * scale;
+          const aAy = offsetY - parallel.activeA.y * scale;
+          const aBx = offsetX + parallel.activeB.x * scale;
+          const aBy = offsetY - parallel.activeB.y * scale;
+
+          // Glow highlight on reference edge
+          ctx.beginPath();
+          ctx.moveTo(rAx, rAy);
+          ctx.lineTo(rBx, rBy);
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+          ctx.lineWidth = 7;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(rAx, rAy);
+          ctx.lineTo(rBx, rBy);
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+
+          // Highlight on active parallel edge
+          ctx.beginPath();
+          ctx.moveTo(aAx, aAy);
+          ctx.lineTo(aBx, aBy);
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.45)';
+          ctx.lineWidth = 5;
+          ctx.stroke();
+
+          // '∥' badge at midpoint of reference edge
+          const rmx = (rAx + rBx) * 0.5;
+          const rmy = (rAy + rBy) * 0.5;
+          ctx.fillStyle = 'rgba(8, 51, 68, 0.92)';
+          ctx.fillRect(rmx - 9, rmy - 15, 18, 13);
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(rmx - 9, rmy - 15, 18, 13);
+          ctx.fillStyle = '#67e8f9';
+          ctx.font = '700 10px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('∥', rmx, rmy - 5);
+
+          // '∥ PARALLEL' / '∥ MID' pill near active edge
+          const amx = (aAx + aBx) * 0.5;
+          const amy = (aAy + aBy) * 0.5;
+          const pLabel = parallel.label;
+          ctx.font = '700 9px ui-monospace, monospace';
+          const pw = ctx.measureText(pLabel).width;
+          ctx.fillStyle = 'rgba(8, 51, 68, 0.92)';
+          ctx.fillRect(amx - pw / 2 - 5, amy + 6, pw + 10, 14);
+          ctx.strokeStyle = '#22d3ee';
+          ctx.strokeRect(amx - pw / 2 - 5, amy + 6, pw + 10, 14);
+          ctx.fillStyle = '#a5f3fc';
+          ctx.fillText(pLabel, amx, amy + 16);
+          ctx.textAlign = 'start';
+
+          // Dashed perpendicular guide line when snapped to the midpoint of the parallel reference edge
+          if (parallel.midSnap) {
+            const mRefX = offsetX + parallel.midSnap.refMid.x * scale;
+            const mRefY = offsetY - parallel.midSnap.refMid.y * scale;
+            const mActX = offsetX + parallel.midSnap.activePt.x * scale;
+            const mActY = offsetY - parallel.midSnap.activePt.y * scale;
+            ctx.save();
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(mRefX, mRefY);
+            ctx.lineTo(mActX, mActY);
+            ctx.strokeStyle = 'rgba(34, 211, 238, 0.8)';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Midpoint triangle marker on reference edge
+            ctx.beginPath();
+            ctx.moveTo(mRefX, mRefY - 5);
+            ctx.lineTo(mRefX + 5, mRefY + 4);
+            ctx.lineTo(mRefX - 5, mRefY + 4);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(8, 51, 68, 0.95)';
+            ctx.fill();
+            ctx.strokeStyle = '#22d3ee';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+
+            // Snapped ring on active point
+            ctx.beginPath();
+            ctx.arc(mActX, mActY, 5.5, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(34, 211, 238, 0.32)';
+            ctx.fill();
+            ctx.strokeStyle = '#67e8f9';
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        if (symmetry) {
+          const px = offsetX + symmetry.pivot.x * scale;
+          const py = offsetY - symmetry.pivot.y * scale;
+          const ax = offsetX + symmetry.mirrorA.x * scale;
+          const ay = offsetY - symmetry.mirrorA.y * scale;
+          const bx = offsetX + symmetry.mirrorB.x * scale;
+          const by = offsetY - symmetry.mirrorB.y * scale;
+
+          // Symmetry axis line through pivot vertex
+          ctx.save();
+          ctx.setLineDash([5, 5]);
+          ctx.strokeStyle = 'rgba(232, 121, 249, 0.55)';
+          ctx.lineWidth = 1.4;
+          if (symmetry.axis === 'vertical') {
+            ctx.beginPath();
+            ctx.moveTo(px, 0);
+            ctx.lineTo(px, h);
+            ctx.stroke();
+          } else if (symmetry.axis === 'horizontal') {
+            ctx.beginPath();
+            ctx.moveTo(0, py);
+            ctx.lineTo(w, py);
+            ctx.stroke();
+          }
+
+          // Mirror distance lines connecting mirrorA <-> mirrorB (or mirrorA <-> pivot <-> mirrorB)
+          ctx.setLineDash([3, 3]);
+          ctx.strokeStyle = 'rgba(240, 171, 252, 0.72)';
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          if (symmetry.axis === 'point') {
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+          } else {
+            const axisPtX = symmetry.axis === 'vertical' ? px : (ax + bx) * 0.5;
+            const axisPtY = symmetry.axis === 'horizontal' ? py : (ay + by) * 0.5;
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(axisPtX, axisPtY);
+            ctx.lineTo(bx, by);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Equal-distance double tick marks on both halves
+          const midAxisX =
+            symmetry.axis === 'vertical'
+              ? px
+              : symmetry.axis === 'horizontal'
+                ? (ax + bx) * 0.5
+                : px;
+          const midAxisY =
+            symmetry.axis === 'horizontal'
+              ? py
+              : symmetry.axis === 'vertical'
+                ? (ay + by) * 0.5
+                : py;
+          const drawEqualTick = (x1: number, y1: number, x2: number, y2: number) => {
+            const l = Math.hypot(x2 - x1, y2 - y1);
+            if (l < 16) return;
+            const mx = (x1 + x2) * 0.5;
+            const my = (y1 + y2) * 0.5;
+            const nx = -(y2 - y1) / l;
+            const ny = (x2 - x1) / l;
+            const tx = (x2 - x1) / l;
+            const ty = (y2 - y1) / l;
+            ctx.beginPath();
+            ctx.strokeStyle = '#f0abfc';
+            ctx.lineWidth = 1.4;
+            for (const off of [-2, 2]) {
+              ctx.moveTo(mx + tx * off - nx * 4, my + ty * off - ny * 4);
+              ctx.lineTo(mx + tx * off + nx * 4, my + ty * off + ny * 4);
+            }
+            ctx.stroke();
+          };
+          drawEqualTick(ax, ay, midAxisX, midAxisY);
+          drawEqualTick(midAxisX, midAxisY, bx, by);
+
+          // Diamond marker on pivot vertex
+          ctx.beginPath();
+          ctx.moveTo(px, py - 6.5);
+          ctx.lineTo(px + 6.5, py);
+          ctx.lineTo(px, py + 6.5);
+          ctx.lineTo(px - 6.5, py);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(112, 26, 117, 0.9)';
+          ctx.fill();
+          ctx.strokeStyle = '#e879f9';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+
+          // Hollow ring on mirrorA, filled ring on snapped mirrorB
+          ctx.beginPath();
+          ctx.arc(ax, ay, 5.5, 0, Math.PI * 2);
+          ctx.strokeStyle = '#e879f9';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(232, 121, 249, 0.35)';
+          ctx.fill();
+          ctx.strokeStyle = '#f0abfc';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          // 'SYM' badge near pivot
+          const symLabel =
+            symmetry.axis === 'vertical'
+              ? 'SYM X'
+              : symmetry.axis === 'horizontal'
+                ? 'SYM Y'
+                : 'SYM PT';
+          ctx.font = '700 9px ui-monospace, monospace';
+          const sw = ctx.measureText(symLabel).width;
+          ctx.fillStyle = 'rgba(74, 4, 78, 0.92)';
+          ctx.fillRect(px + 9, py - 15, sw + 8, 13);
+          ctx.strokeStyle = '#e879f9';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(px + 9, py - 15, sw + 8, 13);
+          ctx.fillStyle = '#f5d0fe';
+          ctx.fillText(symLabel, px + 13, py - 5);
+          ctx.restore();
+        }
       }
 
       // Crowd Agents (Simulate Mode)
@@ -2105,7 +2685,7 @@ export function BlueprintCanvas() {
             else ctx.fillStyle = '#e879f9';
           } else {
             if (st === 1) ctx.fillStyle = '#34d399'; // Ad spot
-            else if (st === 2) ctx.fillStyle = '#f59e0b'; // At risk
+            else if (st === 2 || st === 6) ctx.fillStyle = '#fb923c'; // Calming Down / At Risk
             else if (st === 4) ctx.fillStyle = '#fb7185'; // Evacuating
             else if (st === 5) ctx.fillStyle = isVip ? '#fde047' : '#a78bfa'; // Queuing
             else ctx.fillStyle = isVip ? '#facc15' : '#38bdf8'; // VIP Gold vs GA Blue
@@ -2114,68 +2694,180 @@ export function BlueprintCanvas() {
         }
       }
 
-      // Optional Thermal Heatmap Filter Overlay (Simulate Mode — rendered smoothly OVER the crowd)
-      if (mode === 'simulate' && showHeatmap && frame && frame.heatmap.length > 0) {
+      // Optional Thermal Heatmap Filter Overlay (Simulate Mode — broad, zero-alloc, separable-blurred LUT)
+      if (
+        mode === 'simulate' &&
+        showHeatmap &&
+        frame &&
+        frame.heatmap.length > 0 &&
+        frame.hmCols > 0 &&
+        frame.hmRows > 0
+      ) {
         const hmOriginX = telemetry?.world_origin_x ?? 0;
         const hmOriginY = telemetry?.world_origin_y ?? 0;
-        const hmWorldW = telemetry?.world_width ?? layout.width;
-        const hmWorldH = telemetry?.world_height ?? layout.height;
-        const cellW = (hmWorldW / frame.hmCols) * scale;
-        const cellH = (hmWorldH / frame.hmRows) * scale;
-        const baseX = offsetX + hmOriginX * scale;
-        const baseY = offsetY - hmOriginY * scale;
-        const blobR = Math.max(8, Math.max(cellW, cellH) * 1.45);
+        const DENSITY_CELL_M = 2.0;
+        const cols = frame.hmCols;
+        const rows = frame.hmRows;
+        const total = cols * rows;
 
-        ctx.save();
-        // Subtle cool thermal darkener so heat pockets stand out cleanly
-        ctx.fillStyle = 'rgba(6, 10, 22, 0.24)';
-        ctx.fillRect(0, 0, w, h);
+        if (!heatmapCanvasRef.current) {
+          heatmapCanvasRef.current = document.createElement('canvas');
+        }
+        const hmCanvas = heatmapCanvasRef.current;
 
-        ctx.globalCompositeOperation = 'screen';
-        for (let r = 0; r < frame.hmRows; r++) {
-          for (let c = 0; c < frame.hmCols; c++) {
-            const raw = frame.heatmap[r * frame.hmCols + c];
-            if (raw < 6) continue;
-            const density = raw / 32.0;
-            const cx = baseX + (c + 0.5) * cellW;
-            const cy = baseY - (r + 0.5) * cellH;
-            if (cx + blobR < 0 || cx - blobR > w || cy + blobR < 0 || cy - blobR > h) continue;
+        // Only recompute the thermal buffer when a new simulation frame arrives (0 CPU work while panning/zooming!)
+        if (
+          heatmapLastFrameRef.current !== frame ||
+          hmCanvas.width !== cols ||
+          hmCanvas.height !== rows
+        ) {
+          heatmapLastFrameRef.current = frame;
+          if (hmCanvas.width !== cols || hmCanvas.height !== rows) {
+            hmCanvas.width = cols;
+            hmCanvas.height = rows;
+            heatmapImgRef.current = null;
+          }
+          if (heatmapBufARef.current.length < total) {
+            heatmapBufARef.current = new Float32Array(total);
+            heatmapBufBRef.current = new Float32Array(total);
+          }
+          const bufA = heatmapBufARef.current;
+          const bufB = heatmapBufBRef.current;
+          const src = frame.heatmap;
 
-            let inner: string;
-            let mid: string;
-            if (density < 1.2) {
-              const a = Math.min(0.42, 0.14 + density * 0.22);
-              inner = `rgba(34, 211, 238, ${a})`;
-              mid = `rgba(14, 165, 233, ${a * 0.45})`;
-            } else if (density < 2.2) {
-              const a = Math.min(0.55, 0.28 + (density - 1.2) * 0.24);
-              inner = `rgba(52, 211, 153, ${a})`;
-              mid = `rgba(16, 185, 129, ${a * 0.45})`;
-            } else if (density < 3.4) {
-              const a = Math.min(0.68, 0.42 + (density - 2.2) * 0.2);
-              inner = `rgba(250, 204, 21, ${a})`;
-              mid = `rgba(234, 179, 8, ${a * 0.48})`;
-            } else if (density < 4.5) {
-              const a = Math.min(0.8, 0.56 + (density - 3.4) * 0.2);
-              inner = `rgba(249, 115, 22, ${a})`;
-              mid = `rgba(234, 88, 12, ${a * 0.5})`;
-            } else {
-              const a = Math.min(0.92, 0.72 + (density - 4.5) * 0.12);
-              inner = `rgba(239, 68, 68, ${a})`;
-              mid = `rgba(220, 38, 38, ${a * 0.55})`;
+          // Broad 2-pass separable 5-tap Gaussian blur on the compact density grid (~0.04ms)
+          // Pass 1: horizontal
+          for (let r = 0; r < rows; r++) {
+            const rowOff = r * cols;
+            for (let c = 0; c < cols; c++) {
+              const c0 = c > 1 ? c - 2 : 0;
+              const c1 = c > 0 ? c - 1 : 0;
+              const c3 = c + 1 < cols ? c + 1 : cols - 1;
+              const c4 = c + 2 < cols ? c + 2 : cols - 1;
+              bufA[rowOff + c] =
+                src[rowOff + c0] * 0.10 +
+                src[rowOff + c1] * 0.22 +
+                src[rowOff + c] * 0.36 +
+                src[rowOff + c3] * 0.22 +
+                src[rowOff + c4] * 0.10;
             }
+          }
+          // Pass 2: vertical
+          for (let r = 0; r < rows; r++) {
+            const r0 = (r > 1 ? r - 2 : 0) * cols;
+            const r1 = (r > 0 ? r - 1 : 0) * cols;
+            const r2 = r * cols;
+            const r3 = (r + 1 < rows ? r + 1 : rows - 1) * cols;
+            const r4 = (r + 2 < rows ? r + 2 : rows - 1) * cols;
+            for (let c = 0; c < cols; c++) {
+              bufB[r2 + c] =
+                bufA[r0 + c] * 0.10 +
+                bufA[r1 + c] * 0.22 +
+                bufA[r2 + c] * 0.36 +
+                bufA[r3 + c] * 0.22 +
+                bufA[r4 + c] * 0.10;
+            }
+          }
+          // Second broad pass (radius-1 box) for an even wider, smoother thermal aura
+          for (let r = 0; r < rows; r++) {
+            const rowOff = r * cols;
+            for (let c = 0; c < cols; c++) {
+              const c1 = c > 0 ? c - 1 : 0;
+              const c3 = c + 1 < cols ? c + 1 : cols - 1;
+              bufA[rowOff + c] =
+                bufB[rowOff + c1] * 0.25 + bufB[rowOff + c] * 0.50 + bufB[rowOff + c3] * 0.25;
+            }
+          }
+          for (let r = 0; r < rows; r++) {
+            const r1 = (r > 0 ? r - 1 : 0) * cols;
+            const r2 = r * cols;
+            const r3 = (r + 1 < rows ? r + 1 : rows - 1) * cols;
+            for (let c = 0; c < cols; c++) {
+              const broad = bufA[r1 + c] * 0.25 + bufA[r2 + c] * 0.50 + bufA[r3 + c] * 0.25;
+              // Preserve true peak hotspots while broadening surrounding density smoothly
+              const combined = Math.max(src[r2 + c], broad * 1.55);
+              bufB[r2 + c] = combined > 255 ? 255 : combined;
+            }
+          }
 
-            const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, blobR);
-            grad.addColorStop(0, inner);
-            grad.addColorStop(0.5, mid);
-            grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(cx, cy, blobR, 0, Math.PI * 2);
-            ctx.fill();
+          const hctx = hmCanvas.getContext('2d');
+          if (hctx) {
+            if (!heatmapImgRef.current) {
+              heatmapImgRef.current = hctx.createImageData(cols, rows);
+            }
+            const img = heatmapImgRef.current;
+            const data = img.data;
+            for (let r = 0; r < rows; r++) {
+              // Y-up: grid row 0 is at the bottom (hmOriginY), flip into canvas image rows
+              const dstRowOff = (rows - 1 - r) * cols;
+              const srcRowOff = r * cols;
+              for (let c = 0; c < cols; c++) {
+                const v = Math.round(bufB[srcRowOff + c]);
+                const dstIdx = (dstRowOff + c) * 4;
+                if (v < 2) {
+                  data[dstIdx] = 0;
+                  data[dstIdx + 1] = 0;
+                  data[dstIdx + 2] = 0;
+                  data[dstIdx + 3] = 0;
+                } else {
+                  const lutIdx = (v > 255 ? 255 : v) * 4;
+                  data[dstIdx] = HEATMAP_RGBA_LUT[lutIdx];
+                  data[dstIdx + 1] = HEATMAP_RGBA_LUT[lutIdx + 1];
+                  data[dstIdx + 2] = HEATMAP_RGBA_LUT[lutIdx + 2];
+                  data[dstIdx + 3] = HEATMAP_RGBA_LUT[lutIdx + 3];
+                }
+              }
+            }
+            hctx.putImageData(img, 0, 0);
           }
         }
+
+        const drawX = offsetX + hmOriginX * scale;
+        const drawW = cols * DENSITY_CELL_M * scale;
+        const drawH = rows * DENSITY_CELL_M * scale;
+        const drawY = offsetY - (hmOriginY + rows * DENSITY_CELL_M) * scale;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(6, 10, 22, 0.20)';
+        ctx.fillRect(0, 0, w, h);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.globalAlpha = 0.84;
+        ctx.drawImage(hmCanvas, drawX, drawY, drawW, drawH);
         ctx.restore();
+      }
+
+      // Pulsing Problematic-People Incident Rings (FIGHT / SHOVING / DISTURBANCE)
+      if (mode === 'simulate' && telemetry?.incident_markers && telemetry.incident_markers.length > 0) {
+        const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 190);
+        for (const inc of telemetry.incident_markers) {
+          const ix = offsetX + inc.x * scale;
+          const iy = offsetY - inc.y * scale;
+          const ir = Math.max(12, inc.radius * 0.45 * scale);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(ix, iy, ir + pulse * 6, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(245, 158, 11, ${0.10 + pulse * 0.08})`;
+          ctx.fill();
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = `rgba(251, 191, 36, ${0.65 + pulse * 0.35})`;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.font = '700 9px ui-monospace, monospace';
+          const tw = ctx.measureText(inc.kind).width;
+          ctx.fillStyle = 'rgba(69, 26, 3, 0.92)';
+          ctx.fillRect(ix - tw / 2 - 5, iy - ir - 16, tw + 10, 13);
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(ix - tw / 2 - 5, iy - ir - 16, tw + 10, 13);
+          ctx.fillStyle = '#fde68a';
+          ctx.textAlign = 'center';
+          ctx.fillText(inc.kind, ix, iy - ir - 6);
+          ctx.textAlign = 'start';
+          ctx.restore();
+        }
       }
 
       // Pulsing Injury Hotspot Rings
@@ -2553,6 +3245,7 @@ export function BlueprintCanvas() {
         activeTool === 'stage_vip' ||
         activeTool === 'guard_throttle' ||
         activeTool === 'guard_redirect' ||
+        activeTool === 'guard_medic' ||
         activeTool === 'ad_spot' ||
         activeTool === 'gate_entrance' ||
         activeTool === 'gate_vip' ||
@@ -2568,7 +3261,11 @@ export function BlueprintCanvas() {
         const hw = hoverWorldRef.current;
         const outside = hasLandBoundary && !pointInAnyLand(hw.x, hw.y, layout);
         const overlapping =
-          !outside && activeTool !== 'fence' && pointOverlapsOtherObjects(hw, layout);
+          !outside &&
+          activeTool !== 'fence' &&
+          activeTool !== 'gate_entrance' &&
+          activeTool !== 'gate_vip' &&
+          pointOverlapsOtherObjects(hw, layout);
         if (outside || overlapping) {
           const hs = hoverScreenRef.current;
           const label = outside ? 'OUTSIDE LAND' : 'OVERLAPPING';
@@ -2634,7 +3331,7 @@ export function BlueprintCanvas() {
     fixedLen: number | null = null,
   ): Vec2 => {
     const store = useFestivalStore.getState();
-    const osnapTol = Math.max(1.5, 14 / viewRef.current.scale);
+    const osnapTol = Math.min(1.0, 9 / viewRef.current.scale);
     const snappedEnd =
       draft.length === 0 || fixedLen == null
         ? findEndpointSnap(store.layout, rawPt, osnapTol)
@@ -2649,6 +3346,38 @@ export function BlueprintCanvas() {
 
     if (draft.length > 0 && !snappedEnd && (store.orthoMode || shiftKey)) {
       pt = applyOrtho(draft[draft.length - 1], pt);
+    }
+
+    // Subtle CAD Vertex Symmetry & Parallel Edge (and Parallel Midpoint) Snapping
+    cadGuidesRef.current = { parallel: null, symmetry: null };
+    if (!snappedEnd) {
+      const symTol = Math.min(0.65, 6 / viewRef.current.scale);
+      const midTol = Math.min(0.75, 7 / viewRef.current.scale);
+      const symHit = detectVertexSymmetry(pt, store.layout, symTol, undefined, draft);
+      if (symHit) {
+        pt = symHit.snapped;
+        cadGuidesRef.current.symmetry = symHit.guide;
+      }
+      if (draft.length > 0 && !symHit) {
+        const parHit = detectParallelSegment(
+          draft[draft.length - 1],
+          pt,
+          store.layout,
+          undefined,
+          draft.slice(0, -1),
+          1.8,
+          midTol,
+        );
+        if (parHit) {
+          if (!store.snapToGrid) {
+            pt = parHit.snapped;
+            cadGuidesRef.current.parallel = parHit.guide;
+          } else {
+            // In Snap Mode: keep the grid-snapped point, just signal parallel visually
+            cadGuidesRef.current.parallel = { ...parHit.guide, activeB: pt };
+          }
+        }
+      }
     }
 
     // Apply fixed segment length (AutoCAD Direct Distance Entry) along the cursor/ortho direction
@@ -2671,12 +3400,27 @@ export function BlueprintCanvas() {
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     setContextMenu(null);
 
+    if (e.button === 0) {
+      const st0 = useFestivalStore.getState();
+      if (st0.mode === 'edit') {
+        dragBeforeLayoutRef.current = {
+          layout: JSON.parse(JSON.stringify(st0.layout)),
+          pastLen: st0.past.length,
+        };
+      }
+    }
+
     // Right-click while drawing a guard patrol route, fence, or land polygon finishes it
     if (e.button === 2 && useFestivalStore.getState().editingRouteGuardId) {
       useFestivalStore.getState().setEditingRouteGuardId(null);
       return;
     }
-    if (e.button === 2 && (fenceDraftRef.current.length > 0 || landDraftRef.current.length > 0)) {
+    if (
+      e.button === 2 &&
+      (fenceDraftRef.current.length > 0 ||
+        landDraftRef.current.length > 0 ||
+        roadDraftRef.current.length > 0)
+    ) {
       commitActiveDraft(false);
       return;
     }
@@ -3504,11 +4248,23 @@ export function BlueprintCanvas() {
         const draft = landDraftRef.current;
         const resolved = resolveDraftPoint(rawPt, draft, e.shiftKey);
         if (draft.length >= 3 && Math.hypot(resolved.x - draft[0].x, resolved.y - draft[0].y) <= 2.8) {
-          commitActiveDraft(true, true);
+          commitActiveDraft(false, true);
           return;
         }
         draft.push(resolved);
         setDraftCount(draft.length);
+        break;
+      }
+      case 'road': {
+        // Roads can be placed freely anywhere (under stages, fences, guards, gates, etc.)
+        if (e.detail >= 2) return;
+        const draft = roadDraftRef.current;
+        const pt = resolveDraftPoint(rawPt, draft, e.shiftKey, null);
+        const last = draft[draft.length - 1];
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.25) {
+          draft.push(pt);
+          setDraftCount(draft.length);
+        }
         break;
       }
       case 'fence': {
@@ -3602,27 +4358,28 @@ export function BlueprintCanvas() {
           popularity: kind === 'main' ? 1.0 : kind === 'second' ? 0.7 : kind === 'vip' ? 1.2 : 0.5,
           active: true,
         });
-        store.setActiveTool('select');
         break;
       }
       case 'guard_throttle':
-      case 'guard_redirect': {
+      case 'guard_redirect':
+      case 'guard_medic': {
         if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout) || pointOverlapsOtherObjects(sitePt, store.layout)) {
           return;
         }
-        const isMoving = store.activeTool === 'guard_redirect';
+        const isMedic = store.activeTool === 'guard_medic';
+        const isMoving = store.activeTool === 'guard_redirect' || isMedic;
         store.addGuard({
-          id: uid('guard'),
-          name: isMoving ? 'Moving Guard' : 'Static Guard',
+          id: uid(isMedic ? 'medic' : 'guard'),
+          name: isMedic ? 'Medic' : isMoving ? 'Moving Guard' : 'Static Guard',
           x: sitePt.x,
           y: sitePt.y,
-          radius: 10,
-          mode: isMoving ? 'redirect' : 'throttle',
+          radius: isMedic ? 12 : 10,
+          mode: isMoving && !isMedic ? 'redirect' : 'throttle',
           redirect_angle: -1.2,
           queue_capacity: 16,
           mobile: isMoving,
+          role: isMedic ? 'medic' : 'security',
         });
-        store.setActiveTool('select');
         break;
       }
       case 'ad_spot': {
@@ -3639,39 +4396,57 @@ export function BlueprintCanvas() {
           dwell_seconds: 9,
           active: true,
         });
-        store.setActiveTool('select');
         break;
       }
       case 'gate_entrance':
-      case 'gate_vip':
+      case 'gate_vip': {
+        if (e.detail >= 2) return;
+        const draft = fenceDraftRef.current;
+        const pt = resolveDraftPoint(rawPt, draft, e.shiftKey, fixedFenceLenRef.current);
+        if (!pointInOrOnAnyLand(pt.x, pt.y, store.layout)) {
+          return;
+        }
+        if (pointHitsAnyObstacle(pt, store.layout)) {
+          return;
+        }
+        if (draft.length === 0) {
+          draft.push(pt);
+          setDraftCount(1);
+        } else {
+          const start = draft[0];
+          if (Math.hypot(pt.x - start.x, pt.y - start.y) <= 0.4) {
+            return;
+          }
+          if (segmentCrossesAnyFence(start, pt, store.layout, draft)) {
+            return;
+          }
+          const isVipQueue = store.activeTool === 'gate_vip';
+          store.addFence({
+            id: uid(isVipQueue ? 'vipqueue' : 'queue'),
+            points: [start, pt],
+            vip: isVipQueue,
+            kind: isVipQueue ? 'vip_queue' : 'queue',
+          });
+          fenceDraftRef.current = [];
+          appendFenceTargetRef.current = null;
+          setDraftCount(0);
+        }
+        break;
+      }
       case 'gate_exit':
       case 'gate_queue': {
         if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout) || pointOverlapsOtherObjects(sitePt, store.layout)) {
           return;
         }
-        const kind =
-          store.activeTool === 'gate_queue'
-            ? 'queue'
-            : store.activeTool === 'gate_vip'
-              ? 'vip_entrance'
-              : store.activeTool === 'gate_entrance'
-                ? 'entrance'
-                : 'exit';
+        const kind = store.activeTool === 'gate_queue' ? 'queue' : 'exit';
         store.addGate({
           id: uid('gate'),
-          name:
-            kind === 'queue'
-              ? 'Queue Gate (1-by-1)'
-              : kind === 'vip_entrance'
-                ? 'VIP Entrance'
-                : kind === 'entrance'
-                  ? 'Entrance Gate'
-                  : 'Exit Gate',
+          name: kind === 'exit' ? 'Exit' : 'Queue',
           kind,
           x: sitePt.x,
           y: sitePt.y,
-          width: kind === 'queue' ? 6 : kind === 'vip_entrance' ? 8 : 10,
-          spawn_rate: kind === 'queue' ? 1.25 : kind === 'entrance' ? 40 : 0,
+          width: 12,
+          spawn_rate: 0,
         });
         break;
       }
@@ -3698,12 +4473,19 @@ export function BlueprintCanvas() {
     const store = useFestivalStore.getState();
     const rawPt = clientToWorld(e.clientX, e.clientY, { snap: false, clampSite: false });
     let pt: Vec2;
-    if (store.activeTool === 'fence') {
+    if (
+      store.activeTool === 'fence' ||
+      store.activeTool === 'gate_entrance' ||
+      store.activeTool === 'gate_vip'
+    ) {
       pt = resolveDraftPoint(rawPt, fenceDraftRef.current, e.shiftKey, fixedFenceLenRef.current);
     } else if (store.activeTool === 'land') {
       pt = resolveDraftPoint(rawPt, landDraftRef.current, e.shiftKey, null);
+    } else if (store.activeTool === 'road') {
+      pt = resolveDraftPoint(rawPt, roadDraftRef.current, e.shiftKey, null);
     } else {
       pt = clientToWorld(e.clientX, e.clientY, { snap: true, clampSite: false });
+      cadGuidesRef.current = { parallel: null, symmetry: null };
     }
 
     hoverWorldRef.current = pt;
@@ -4070,7 +4852,15 @@ export function BlueprintCanvas() {
         if (s) {
           const cx = s.x + s.width / 2;
           const cy = s.y + s.height / 2;
-          const ang = snapAngle(Math.atan2(rawPt.y - cy, rawPt.x - cx) - Math.PI / 2);
+          let ang = snapAngle(Math.atan2(rawPt.y - cy, rawPt.x - cx) - Math.PI / 2);
+          cadGuidesRef.current = { parallel: null, symmetry: null };
+          if (!(store.orthoMode || e.shiftKey)) {
+            const parRot = detectParallelRotation(s, ang, store.layout);
+            if (parRot) {
+              ang = parRot.snappedAngle;
+              cadGuidesRef.current.parallel = parRot.guide;
+            }
+          }
           if (
             stageFitsInLand(
               s.x,
@@ -4111,11 +4901,46 @@ export function BlueprintCanvas() {
         const cx = s.x + s.width / 2;
         const cy = s.y + s.height / 2;
         const rot = s.rotation ?? 0;
-        const clampedWorld = clampPointToLand(rawPt, store.layout);
+        let clampedWorld = clampPointToLand(rawPt, store.layout);
+        cadGuidesRef.current = { parallel: null, symmetry: null };
+        const symTol = Math.min(0.65, 6 / viewRef.current.scale);
+        const midTol = Math.min(0.75, 7 / viewRef.current.scale);
+        const symHit = detectVertexSymmetry(clampedWorld, store.layout, symTol, {
+          stageId: s.id,
+          stageVertexIdx: svDrag.vertexIdx,
+        });
+        if (symHit) {
+          clampedWorld = clampPointToLand(symHit.snapped, store.layout);
+          cadGuidesRef.current.symmetry = symHit.guide;
+        } else {
+          const worldPoly = getStageWorldPolygon(s);
+          const anchorWorld =
+            worldPoly[(svDrag.vertexIdx - 1 + worldPoly.length) % worldPoly.length];
+          const parHit = detectParallelSegment(
+            anchorWorld,
+            clampedWorld,
+            store.layout,
+            {
+              stageId: s.id,
+              stageVertexIdx: svDrag.vertexIdx,
+            },
+            undefined,
+            1.8,
+            midTol,
+          );
+          if (parHit) {
+            if (!store.snapToGrid) {
+              clampedWorld = clampPointToLand(parHit.snapped, store.layout);
+              cadGuidesRef.current.parallel = parHit.guide;
+            } else {
+              cadGuidesRef.current.parallel = { ...parHit.guide, activeB: clampedWorld };
+            }
+          }
+        }
         const local = rotatePoint(clampedWorld.x, clampedWorld.y, cx, cy, -rot);
         let lx = local.x - cx;
         let ly = local.y - cy;
-        if (store.snapToGrid) {
+        if (store.snapToGrid && !cadGuidesRef.current.symmetry && !cadGuidesRef.current.parallel) {
           lx = Math.round(lx);
           ly = Math.round(ly);
         }
@@ -4277,9 +5102,41 @@ export function BlueprintCanvas() {
       const parcel = getLandPolys(store.layout).find((l) => l.id === lDrag.landId);
       if (parcel && parcel.points[lDrag.vertexIdx]) {
         let snapped = clientToWorld(e.clientX, e.clientY, { snap: true, clampSite: false });
+        const anchor = parcel.points[(lDrag.vertexIdx - 1 + parcel.points.length) % parcel.points.length];
+        cadGuidesRef.current = { parallel: null, symmetry: null };
         if (store.orthoMode || e.shiftKey) {
-          const anchor = parcel.points[(lDrag.vertexIdx - 1 + parcel.points.length) % parcel.points.length];
           snapped = applyOrtho(anchor, snapped);
+        }
+        const symTol = Math.min(0.65, 6 / viewRef.current.scale);
+        const midTol = Math.min(0.75, 7 / viewRef.current.scale);
+        const symHit = detectVertexSymmetry(snapped, store.layout, symTol, {
+          landId: parcel.id,
+          landVertexIdx: lDrag.vertexIdx,
+        });
+        if (symHit) {
+          snapped = symHit.snapped;
+          cadGuidesRef.current.symmetry = symHit.guide;
+        } else {
+          const parHit = detectParallelSegment(
+            anchor,
+            snapped,
+            store.layout,
+            {
+              landId: parcel.id,
+              landVertexIdx: lDrag.vertexIdx,
+            },
+            undefined,
+            1.8,
+            midTol,
+          );
+          if (parHit) {
+            if (!store.snapToGrid) {
+              snapped = parHit.snapped;
+              cadGuidesRef.current.parallel = parHit.guide;
+            } else {
+              cadGuidesRef.current.parallel = { ...parHit.guide, activeB: snapped };
+            }
+          }
         }
         store.updateLand(
           parcel.id,
@@ -4295,9 +5152,41 @@ export function BlueprintCanvas() {
       const fence = store.layout.fences.find((f) => f.id === vDrag.fenceId);
       if (fence && fence.points[vDrag.vertexIdx]) {
         let snapped = clientToWorld(e.clientX, e.clientY, { snap: true, clampSite: false });
+        cadGuidesRef.current = { parallel: null, symmetry: null };
+        const anchorIdx = vDrag.vertexIdx > 0 ? vDrag.vertexIdx - 1 : 1;
         if ((store.orthoMode || e.shiftKey) && fence.points.length >= 2) {
-          const anchorIdx = vDrag.vertexIdx > 0 ? vDrag.vertexIdx - 1 : 1;
           snapped = applyOrtho(fence.points[anchorIdx], snapped);
+        }
+        const symTol = Math.min(0.65, 6 / viewRef.current.scale);
+        const midTol = Math.min(0.75, 7 / viewRef.current.scale);
+        const symHit = detectVertexSymmetry(snapped, store.layout, symTol, {
+          fenceId: fence.id,
+          fenceVertexIdx: vDrag.vertexIdx,
+        });
+        if (symHit) {
+          snapped = symHit.snapped;
+          cadGuidesRef.current.symmetry = symHit.guide;
+        } else if (fence.points.length >= 2 && fence.points[anchorIdx]) {
+          const parHit = detectParallelSegment(
+            fence.points[anchorIdx],
+            snapped,
+            store.layout,
+            {
+              fenceId: fence.id,
+              fenceVertexIdx: vDrag.vertexIdx,
+            },
+            undefined,
+            1.8,
+            midTol,
+          );
+          if (parHit) {
+            if (!store.snapToGrid) {
+              snapped = parHit.snapped;
+              cadGuidesRef.current.parallel = parHit.guide;
+            } else {
+              cadGuidesRef.current.parallel = { ...parHit.guide, activeB: snapped };
+            }
+          }
         }
         snapped = clampPointToLand(snapped, store.layout);
 
@@ -4721,6 +5610,18 @@ export function BlueprintCanvas() {
   };
 
   const handleMouseUp = (e?: React.MouseEvent<HTMLCanvasElement>) => {
+    cadGuidesRef.current = { parallel: null, symmetry: null };
+    if (dragBeforeLayoutRef.current) {
+      const before = dragBeforeLayoutRef.current;
+      dragBeforeLayoutRef.current = null;
+      const st = useFestivalStore.getState();
+      if (
+        st.past.length === before.pastLen &&
+        JSON.stringify(st.layout) !== JSON.stringify(before.layout)
+      ) {
+        st.recordSnapshot(before.layout);
+      }
+    }
     if (e && e.button === 2 && rightClickDownPosRef.current) {
       const moved = Math.hypot(
         e.clientX - rightClickDownPosRef.current.x,
@@ -4994,24 +5895,33 @@ export function BlueprintCanvas() {
       )}
 
       {/* Multi-Node Action Bar (Merge / Clear when 2+ nodes are selected) */}
-      {selectedNodesCount >= 2 && (
+      {selectedNodesCount >= 2 && (() => {
+        const fenceNodes = selectedNodesRef.current
+          .filter((n) => n.kind === 'fence')
+          .map((n) => ({ fenceId: n.entityId, vertexIdx: n.vertexIdx }));
+        const mergeAllowed =
+          fenceNodes.length >= 2 && canMergeFenceNodes(useFestivalStore.getState().layout, fenceNodes);
+        return (
         <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-[#252526]/95 border border-[#4a4a4d] text-[10px] font-mono text-[#e0e0e0] shadow-lg">
           <span>{selectedNodesCount} nodes</span>
           <button
             type="button"
+            disabled={!mergeAllowed}
+            title={
+              mergeAllowed
+                ? 'Merge selected nodes into one junction'
+                : 'Cannot merge: merged edges would overlap another object or leave land'
+            }
             onClick={() => {
-              const fenceNodes = selectedNodesRef.current
-                .filter((n) => n.kind === 'fence')
-                .map((n) => ({ fenceId: n.entityId, vertexIdx: n.vertexIdx }));
-              if (fenceNodes.length >= 2) {
+              if (mergeAllowed) {
                 useFestivalStore.getState().mergeFenceNodes(fenceNodes);
                 selectedNodesRef.current = [];
                 setSelectedNodesCount(0);
               }
             }}
-            className="px-2 py-0.5 rounded-sm bg-[#e5e5e5] hover:bg-white text-[#1e1e1e] font-sans font-semibold text-[10px]"
+            className="px-2 py-0.5 rounded-sm bg-[#e5e5e5] hover:bg-white text-[#1e1e1e] font-sans font-semibold text-[10px] disabled:opacity-35 disabled:cursor-not-allowed"
           >
-            Merge
+            {mergeAllowed ? 'Merge' : 'Blocked'}
           </button>
           <button
             type="button"
@@ -5025,7 +5935,8 @@ export function BlueprintCanvas() {
             ×
           </button>
         </div>
-      )}
+        );
+      })()}
 
       {/* Minimal AutoCAD Bottom Status Bar */}
       <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-[#252526]/95 border border-[#3a3a3d] text-[11px] font-mono text-[#cccccc]">

@@ -52,6 +52,14 @@ export const PRESETS: PresetDefinition[] = [
             { x: 66, y: 43 },
           ],
         },
+        {
+          id: 'queue-main',
+          points: [
+            { x: 56, y: 37.5 },
+            { x: 56, y: 42.5 },
+          ],
+          kind: 'queue',
+        },
       ],
       guards: [],
       ad_spots: [
@@ -67,15 +75,6 @@ export const PRESETS: PresetDefinition[] = [
         },
       ],
       gates: [
-        {
-          id: 'gate-in-1',
-          name: 'West Entrance',
-          kind: 'entrance',
-          x: 8,
-          y: 40,
-          width: 10,
-          spawn_rate: 45,
-        },
         {
           id: 'gate-out-1',
           name: 'South Exit',
@@ -161,6 +160,14 @@ export const PRESETS: PresetDefinition[] = [
             { x: 24, y: 34 },
           ],
         },
+        {
+          id: 'queue-west-main',
+          points: [
+            { x: 24, y: 34 },
+            { x: 24, y: 39 },
+          ],
+          kind: 'queue',
+        },
       ],
       guards: [
         {
@@ -196,15 +203,6 @@ export const PRESETS: PresetDefinition[] = [
         },
       ],
       gates: [
-        {
-          id: 'gate-in-west',
-          name: 'Main Gate',
-          kind: 'entrance',
-          x: 8,
-          y: 40,
-          width: 12,
-          spawn_rate: 55,
-        },
         {
           id: 'gate-out-south',
           name: 'Emergency South Exit',
@@ -242,15 +240,6 @@ export const PRESETS: PresetDefinition[] = [
       guards: [],
       ad_spots: [],
       gates: [
-        {
-          id: 'gate-in-1',
-          name: 'Main Entrance',
-          kind: 'entrance',
-          x: 8,
-          y: 40,
-          width: 10,
-          spawn_rate: 40,
-        },
         {
           id: 'gate-out-1',
           name: 'South Exit',

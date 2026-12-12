@@ -9,6 +9,7 @@ import type {
   Gate,
   Guard,
   LandParcel,
+  Road,
   SimConfig,
   Stage,
   TelemetrySnapshot,
@@ -16,6 +17,7 @@ import type {
 } from '../types/festival';
 import { PRESETS } from '../presets/presets';
 import {
+  canMergeFenceNodes,
   gateOverlapsObjects,
   layoutGroupValid,
   pointInAnyLand,
@@ -95,6 +97,7 @@ interface FestivalState {
   loadPreset: (presetId: string) => void;
   undo: () => void;
   redo: () => void;
+  recordSnapshot: (before?: FestivalLayout) => void;
 
   updateSiteBoundary: (points: Vec2[], recordHistory?: boolean) => void;
   addLand: (points: Vec2[], name?: string) => void;
@@ -104,8 +107,11 @@ interface FestivalState {
   updateStage: (id: string, patch: Partial<Stage>) => void;
   addFence: (fence: Fence) => void;
   updateFence: (id: string, points: Vec2[]) => void;
+  updateFenceMeta: (id: string, patch: Partial<Pick<Fence, 'kind' | 'vip'>>) => void;
   deleteFenceEdge: (id: string, edgeIndex: number) => void;
   mergeFenceNodes: (nodes: { fenceId: string; vertexIdx: number }[]) => void;
+  addRoad: (road: Road) => void;
+  updateRoad: (id: string, patch: Partial<Road>) => void;
   addGuard: (guard: Guard) => void;
   updateGuard: (id: string, patch: Partial<Guard>) => void;
   addAdSpot: (ad: AdSpot) => void;
@@ -334,10 +340,12 @@ export const useFestivalStore = create<FestivalState>((set) => ({
       if (state.past.length === 0) return state;
       const previous = state.past[state.past.length - 1];
       return {
-        layout: previous,
+        layout: deepClone(previous),
         past: state.past.slice(0, -1),
         future: [deepClone(state.layout), ...state.future.slice(0, 29)],
         selectedId: null,
+        selectedIds: [],
+        selectedEdge: null,
       };
     }),
 
@@ -346,12 +354,20 @@ export const useFestivalStore = create<FestivalState>((set) => ({
       if (state.future.length === 0) return state;
       const next = state.future[0];
       return {
-        layout: next,
+        layout: deepClone(next),
         past: [...state.past.slice(-29), deepClone(state.layout)],
         future: state.future.slice(1),
         selectedId: null,
+        selectedIds: [],
+        selectedEdge: null,
       };
     }),
+
+  recordSnapshot: (before) =>
+    set((state) => ({
+      past: [...state.past.slice(-29), deepClone(before ?? state.layout)],
+      future: [],
+    })),
 
   addStage: (stage) =>
     set((state) => {
@@ -411,10 +427,13 @@ export const useFestivalStore = create<FestivalState>((set) => ({
         return out;
       };
 
+      const newKind = fence.kind ?? 'fence';
       const findOpenEndpointMatch = (
         pt: Vec2,
       ): { fence: Fence; end: 'start' | 'end' } | null => {
+        if (newKind !== 'fence') return null;
         for (const existing of next.fences) {
+          if ((existing.kind ?? 'fence') !== 'fence') continue;
           if (existing.points.length < 2 || isClosed(existing.points)) continue;
           if (near(pt, existing.points[existing.points.length - 1])) {
             return { fence: existing, end: 'end' };
@@ -495,12 +514,22 @@ export const useFestivalStore = create<FestivalState>((set) => ({
       return { layout: next };
     }),
 
+  updateFenceMeta: (id, patch) =>
+    set((state) => {
+      const next = deepClone(state.layout);
+      const item = next.fences.find((f) => f.id === id);
+      if (!item) return state;
+      Object.assign(item, patch);
+      return commit(state, next);
+    }),
+
   deleteFenceEdge: (id, edgeIndex) =>
     set((state) => {
       const next = deepClone(state.layout);
       const idx = next.fences.findIndex((f) => f.id === id);
       if (idx === -1) return state;
-      const pts = next.fences[idx].points;
+      const orig = next.fences[idx];
+      const pts = orig.points;
       if (edgeIndex < 0 || edgeIndex >= pts.length - 1) return state;
 
       // Remove original fence and replace with any remaining >=2-point halves
@@ -511,12 +540,16 @@ export const useFestivalStore = create<FestivalState>((set) => ({
         next.fences.push({
           id: `${id}-a-${Math.random().toString(36).slice(2, 5)}`,
           points: left,
+          vip: orig.vip,
+          kind: orig.kind,
         });
       }
       if (right.length >= 2) {
         next.fences.push({
           id: `${id}-b-${Math.random().toString(36).slice(2, 5)}`,
           points: right,
+          vip: orig.vip,
+          kind: orig.kind,
         });
       }
       return {
@@ -529,6 +562,7 @@ export const useFestivalStore = create<FestivalState>((set) => ({
   mergeFenceNodes: (nodes) =>
     set((state) => {
       if (nodes.length < 2) return state;
+      if (!canMergeFenceNodes(state.layout, nodes)) return state;
       const next = deepClone(state.layout);
 
       // Compute average midpoint of all target nodes
@@ -549,7 +583,7 @@ export const useFestivalStore = create<FestivalState>((set) => ({
       if (nodes.length === 2 && nodes[0].fenceId !== nodes[1].fenceId) {
         const fA = next.fences.find((x) => x.id === nodes[0].fenceId);
         const fB = next.fences.find((x) => x.id === nodes[1].fenceId);
-        if (fA && fB) {
+        if (fA && fB && (fA.kind ?? 'fence') === (fB.kind ?? 'fence')) {
           const aStart = nodes[0].vertexIdx === 0;
           const aEnd = nodes[0].vertexIdx === fA.points.length - 1;
           const bStart = nodes[1].vertexIdx === 0;
@@ -587,6 +621,93 @@ export const useFestivalStore = create<FestivalState>((set) => ({
         .filter((f) => f.points.length >= 2);
 
       return { ...commit(state, next), selectedEdge: null };
+    }),
+
+  addRoad: (road) =>
+    set((state) => {
+      const next = deepClone(state.layout);
+      if (!next.roads) next.roads = [];
+      const pts = road.points.map((p) => ({ x: p.x, y: p.y }));
+      if (pts.length < 2) return state;
+
+      // Helper: project a point onto segment a->b
+      const projectToSeg = (p: Vec2, a: Vec2, b: Vec2): { pt: Vec2; dist: number; t: number } => {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq < 1e-6) return { pt: { ...a }, dist: Math.hypot(p.x - a.x, p.y - a.y), t: 0 };
+        const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+        const proj = { x: a.x + dx * t, y: a.y + dy * t };
+        return { pt: proj, dist: Math.hypot(p.x - proj.x, p.y - proj.y), t };
+      };
+
+      // Snap start & end of the new road cleanly onto any existing road centerline it touches (T-junction union!)
+      for (const endIdx of [0, pts.length - 1]) {
+        const p = pts[endIdx];
+        let bestDist = Infinity;
+        let bestSnap: Vec2 | null = null;
+        for (const existing of next.roads) {
+          const snapR = Math.max(2.0, (existing.width ?? 6) * 0.55);
+          for (let i = 0; i < existing.points.length - 1; i++) {
+            const hit = projectToSeg(p, existing.points[i], existing.points[i + 1]);
+            if (hit.dist <= snapR && hit.dist < bestDist) {
+              bestDist = hit.dist;
+              bestSnap = {
+                x: Math.round(hit.pt.x * 10) / 10,
+                y: Math.round(hit.pt.y * 10) / 10,
+              };
+            }
+          }
+        }
+        if (bestSnap) {
+          pts[endIdx] = bestSnap;
+        }
+      }
+
+      // If start or end meets an open endpoint of an existing road (same width), unite them into one road!
+      const near = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.y - b.y) <= 1.2;
+      const dedupe = (arr: Vec2[]) => {
+        const out: Vec2[] = [];
+        for (const p of arr) {
+          const prev = out[out.length - 1];
+          if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.1) out.push(p);
+        }
+        return out;
+      };
+      for (const existing of next.roads) {
+        if (Math.abs((existing.width ?? 6) - (road.width ?? 6)) > 0.5) continue;
+        if (existing.points.length < 2) continue;
+        const exStart = existing.points[0];
+        const exEnd = existing.points[existing.points.length - 1];
+        if (near(pts[0], exEnd)) {
+          existing.points = dedupe([...existing.points, ...pts.slice(1)]);
+          return { ...commit(state, next), selectedId: existing.id, selectedIds: [existing.id] };
+        }
+        if (near(pts[0], exStart)) {
+          existing.points = dedupe([...pts.slice(1).reverse(), ...existing.points]);
+          return { ...commit(state, next), selectedId: existing.id, selectedIds: [existing.id] };
+        }
+        if (near(pts[pts.length - 1], exStart)) {
+          existing.points = dedupe([...pts.slice(0, -1), ...existing.points]);
+          return { ...commit(state, next), selectedId: existing.id, selectedIds: [existing.id] };
+        }
+        if (near(pts[pts.length - 1], exEnd)) {
+          existing.points = dedupe([...existing.points, ...pts.slice(0, -1).reverse()]);
+          return { ...commit(state, next), selectedId: existing.id, selectedIds: [existing.id] };
+        }
+      }
+
+      next.roads.push({ ...road, points: pts });
+      return { ...commit(state, next), selectedId: road.id, selectedIds: [road.id] };
+    }),
+
+  updateRoad: (id, patch) =>
+    set((state) => {
+      const next = deepClone(state.layout);
+      const item = (next.roads ?? []).find((r) => r.id === id);
+      if (!item) return state;
+      Object.assign(item, patch);
+      return { layout: next };
     }),
 
   addGuard: (guard) =>
@@ -672,6 +793,7 @@ export const useFestivalStore = create<FestivalState>((set) => ({
       const next = deepClone(state.layout);
       next.stages = next.stages.filter((s) => s.id !== id);
       next.fences = next.fences.filter((f) => f.id !== id);
+      next.roads = (next.roads ?? []).filter((r) => r.id !== id);
       next.guards = next.guards.filter((g) => g.id !== id);
       next.ad_spots = next.ad_spots.filter((a) => a.id !== id);
       next.gates = next.gates.filter((g) => g.id !== id);
@@ -690,6 +812,7 @@ export const useFestivalStore = create<FestivalState>((set) => ({
       const next = normalizeLands(deepClone(state.layout));
       next.stages = next.stages.filter((s) => !setIds.has(s.id));
       next.fences = next.fences.filter((f) => !setIds.has(f.id));
+      next.roads = (next.roads ?? []).filter((r) => !setIds.has(r.id));
       next.guards = next.guards.filter((g) => !setIds.has(g.id));
       next.ad_spots = next.ad_spots.filter((a) => !setIds.has(a.id));
       next.gates = next.gates.filter((g) => !setIds.has(g.id));

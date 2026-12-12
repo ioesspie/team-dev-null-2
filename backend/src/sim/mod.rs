@@ -65,6 +65,7 @@ mod tests {
             queue_capacity: 16,
             mobile: true,
             patrol_route: Vec::new(),
+            role: crate::model::GuardRole::Security,
         });
 
         let mut engine = SimEngine::with_seed(layout, 11);
@@ -220,6 +221,7 @@ mod tests {
             queue_capacity: 16,
             mobile: true,
             patrol_route: vec![crate::model::Vec2::new(35.0, 20.0), crate::model::Vec2::new(35.0, 35.0)],
+            role: crate::model::GuardRole::Security,
         });
         let mut engine = SimEngine::with_seed(layout, 42);
         let mut reached_wp1 = false;
@@ -289,5 +291,203 @@ mod tests {
         }
         assert!(saw_checkpoint_queue, "expected agents to line up at single-file queue gate");
         assert!(saw_passed_through, "expected agents to be admitted one at a time through queue gate");
+    }
+
+    #[test]
+    fn border_spawning_and_node_to_node_queue_edge_filters_crowd() {
+        use crate::model::{Fence, FenceKind, Vec2};
+        let mut layout = FestivalLayout::bottleneck_demo();
+        // Remove legacy entrance gates so people spawn from the land borders
+        layout.gates.retain(|g| g.kind == crate::model::GateKind::Exit);
+        // Add a node-to-node green Queue edge bridging the gap between the two fences
+        layout.fences.push(Fence {
+            id: "queue-edge-1".into(),
+            points: vec![Vec2::new(56.0, 37.0), Vec2::new(56.0, 43.0)],
+            vip: false,
+            kind: FenceKind::Queue,
+        });
+        layout.config.target_crowd_size = 180;
+
+        let mut engine = SimEngine::with_seed(layout, 55);
+        assert!(
+            !engine.border_spawn_points.is_empty(),
+            "expected walkable border spawn points along land perimeter"
+        );
+        let mut saw_fence_queue = false;
+        let mut saw_filtered_through = false;
+        for _ in 0..800 {
+            engine.step(1.0 / 30.0);
+            if engine
+                .agents
+                .iter()
+                .any(|a| matches!(a.goal, crate::sim::engine::AgentGoal::FenceQueue(_)))
+            {
+                saw_fence_queue = true;
+            }
+            if engine.agents.iter().any(|a| a.queue_cooldown > 0.0) {
+                saw_filtered_through = true;
+            }
+        }
+        assert!(engine.agents.len() > 50, "expected attendees to spawn from land borders");
+        assert!(saw_fence_queue, "expected attendees to queue at node-to-node Queue edge");
+        assert!(saw_filtered_through, "expected attendees to filter cleanly through Queue edge");
+        let snap = engine.telemetry();
+        let q_entry = snap
+            .entrance_counts
+            .iter()
+            .find(|e| e.id == "queue-edge-1")
+            .expect("expected entrance_counts to include queue-edge-1");
+        assert!(q_entry.count > 0, "expected positive entrance count through queue-edge-1");
+    }
+
+    #[test]
+    fn festival_scenarios_modify_npc_behaviors() {
+        use crate::model::FestivalScenario;
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.config.target_crowd_size = 120;
+        let mut engine = SimEngine::with_seed(layout, 42);
+        for _ in 0..180 {
+            engine.step(1.0 / 30.0);
+        }
+
+        // 1. PanicStampede should establish a panic epicenter and report scenario in telemetry
+        engine.set_scenario(FestivalScenario::PanicStampede);
+        assert!(engine.panic_epicenter.is_some(), "expected panic epicenter on PanicStampede");
+        assert_eq!(engine.telemetry().scenario, FestivalScenario::PanicStampede);
+        for _ in 0..60 {
+            engine.step(1.0 / 30.0);
+        }
+
+        // 2. Heatwave, WeatherStorm, HeadlinerRush, StageChangeover, VipSpillover all run cleanly
+        for sc in [
+            FestivalScenario::HeadlinerRush,
+            FestivalScenario::WeatherStorm,
+            FestivalScenario::StageChangeover,
+            FestivalScenario::Heatwave,
+            FestivalScenario::VipSpillover,
+            FestivalScenario::Normal,
+        ] {
+            engine.set_scenario(sc);
+            assert_eq!(engine.telemetry().scenario, sc);
+            for _ in 0..45 {
+                engine.step(1.0 / 30.0);
+            }
+        }
+    }
+
+    #[test]
+    fn npcs_form_friend_groups_with_natural_wander() {
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.gates.retain(|g| g.kind == crate::model::GateKind::Exit);
+        layout.config.target_crowd_size = 120;
+        let mut engine = SimEngine::with_seed(layout, 77);
+        for _ in 0..240 {
+            engine.step(1.0 / 30.0);
+        }
+        let grouped = engine.agents.iter().filter(|a| a.group_id > 0).count();
+        let varied_bias = engine.agents.iter().any(|a| a.heading_bias.abs() > 0.05);
+        assert!(grouped > 30, "expected majority of attendees to spawn in friend groups, got {grouped}");
+        assert!(varied_bias, "expected non-zero organic heading bias across attendees");
+    }
+
+    #[test]
+    fn flow_field_prefers_road_over_grass() {
+        use crate::model::{Road, Vec2};
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.fences.clear();
+        // Add a road arching slightly north from (15, 40) -> (55, 52) -> (90, 40)
+        layout.roads.push(Road {
+            id: "road-1".into(),
+            name: "Main Walkway".into(),
+            points: vec![
+                Vec2::new(15.0, 40.0),
+                Vec2::new(55.0, 52.0),
+                Vec2::new(90.0, 40.0),
+            ],
+            width: 6.0,
+        });
+        let engine = SimEngine::with_seed(layout, 42);
+        assert!(engine.nav_grid.is_road_world(55.0, 52.0), "expected road cell to be marked");
+        assert!(!engine.nav_grid.is_road_world(55.0, 15.0), "expected grass cell to not be road");
+        // Road-weighted distance along road should be significantly lower than straight grass
+        let dist_on_road = engine.stage_fields[0].sample_dist(55.0, 52.0);
+        let dist_on_grass = engine.stage_fields[0].sample_dist(55.0, 28.0);
+        assert!(
+            dist_on_road < dist_on_grass,
+            "expected road path ({dist_on_road}) to be preferred over symmetric grass ({dist_on_grass})"
+        );
+    }
+
+    #[test]
+    fn enjoyment_index_and_problematic_incidents_work() {
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.config.target_crowd_size = 150;
+        let mut engine = SimEngine::with_seed(layout, 42);
+        for _ in 0..180 {
+            engine.step(1.0 / 30.0);
+        }
+        engine.trigger_random_incident();
+        let snap = engine.telemetry();
+        assert_eq!(snap.active_incidents, 1, "expected 1 active problematic-people incident");
+        assert_eq!(snap.incident_markers.len(), 1);
+        assert!(snap.enjoyment_index <= 100 && snap.enjoyment_index > 0);
+        for _ in 0..90 {
+            engine.step(1.0 / 30.0);
+        }
+    }
+
+    #[test]
+    fn medic_finds_and_treats_injured_attendee() {
+        use crate::model::{Guard, GuardMode, GuardRole, Vec2};
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.config.target_crowd_size = 10;
+        layout.guards.push(Guard {
+            id: "med-1".into(),
+            name: "Medic 1".into(),
+            x: 30.0,
+            y: 40.0,
+            radius: 12.0,
+            mode: GuardMode::Throttle,
+            redirect_angle: 0.0,
+            queue_capacity: 16,
+            mobile: true,
+            patrol_route: vec![Vec2::new(45.0, 40.0)],
+            role: GuardRole::Medic,
+        });
+        let mut engine = SimEngine::with_seed(layout, 42);
+        for _ in 0..90 {
+            engine.step(1.0 / 30.0);
+        }
+        assert!(!engine.agents.is_empty());
+        // Place an injured attendee 8m from the medic
+        engine.agents[0].pos = Vec2::new(38.0, 40.0);
+        engine.agents[0].crush_stress = 1.0;
+        engine.agents[0].state = crate::sim::engine::AgentState::Injured;
+
+        for _ in 0..240 {
+            engine.step(1.0 / 30.0);
+        }
+        assert!(
+            engine.treated_count >= 1,
+            "expected medic to rush to and treat the injured attendee, got treated={}",
+            engine.treated_count
+        );
+    }
+
+    #[test]
+    fn nav_grid_respects_rounded_stage_corners() {
+        let mut layout = FestivalLayout::bottleneck_demo();
+        // Give Main Stage (x=96..112, y=26..54) a large 7m corner radius
+        layout.stages[0].corner_radius = 7.0;
+        let engine = SimEngine::with_seed(layout, 42);
+        // Very tip of the sharp bounding corner (96.5, 26.5) should now be WALKABLE (not blocked)!
+        let (c_corner, r_corner) = engine.nav_grid.world_to_cell(96.5, 26.5);
+        assert!(
+            !engine.nav_grid.is_blocked(c_corner, r_corner),
+            "expected rounded stage corner cell to be walkable"
+        );
+        // Center of the stage (104.0, 40.0) should still be solidly blocked
+        let (c_mid, r_mid) = engine.nav_grid.world_to_cell(104.0, 40.0);
+        assert!(engine.nav_grid.is_blocked(c_mid, r_mid), "expected stage center to stay blocked");
     }
 }

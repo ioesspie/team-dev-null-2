@@ -318,6 +318,9 @@ export default function App() {
         case 'f':
           store.setActiveTool('fence');
           break;
+        case 'w':
+          store.setActiveTool('road');
+          break;
         case 'k':
           store.setActiveTool('gate_vip');
           break;
@@ -339,6 +342,9 @@ export default function App() {
           break;
         case 'r':
           store.setActiveTool('guard_redirect');
+          break;
+        case 'm':
+          store.setActiveTool('guard_medic');
           break;
         case 'a':
           store.setActiveTool('ad_spot');

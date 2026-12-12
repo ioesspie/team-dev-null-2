@@ -101,15 +101,6 @@ export function LandingPage() {
         ? []
         : [
             {
-              id: 'gate-in-1',
-              name: 'Main Entrance',
-              kind: 'entrance',
-              x: -halfW + 8,
-              y: 0,
-              width: 10,
-              spawn_rate: 40,
-            },
-            {
               id: 'gate-out-1',
               name: 'South Exit',
               kind: 'exit',

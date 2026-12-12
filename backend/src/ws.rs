@@ -9,7 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::model::{FestivalLayout, SimConfig, TelemetrySnapshot};
+use crate::model::{FestivalLayout, FestivalScenario, SimConfig, TelemetrySnapshot};
 use crate::sim::SimEngine;
 
 #[derive(Clone)]
@@ -51,6 +51,10 @@ pub enum ClientCommand {
     SetExplorationMode {
         enabled: bool,
     },
+    SetScenario {
+        scenario: FestivalScenario,
+    },
+    TriggerIncident,
     UpdateConfig {
         config: SimConfig,
     },
@@ -106,8 +110,10 @@ pub fn spawn_sim_loop(state: AppState) {
             {
                 let mut eng = state.engine.lock().unwrap();
                 if eng.running {
-                    let mult = eng.layout.config.speed_multiplier.clamp(0.5, 4.0);
-                    let substeps = mult.round().max(1.0) as usize;
+                    let mult = eng.layout.config.speed_multiplier.clamp(0.5, 16.0);
+                    // Keep dt <= ~0.089s per substep (safe against tunneling) while capping substeps
+                    // so 8x and 16x actually run at full wall-clock speed without CPU-throttling!
+                    let substeps = (mult / 2.6).ceil().clamp(1.0, 6.0) as usize;
                     let dt = (1.0 / 30.0) * (mult / substeps as f32);
                     for _ in 0..substeps {
                         eng.step(dt);
@@ -214,7 +220,7 @@ fn handle_command(state: &AppState, cmd: ClientCommand) {
                 emit_snapshot = true;
             }
             ClientCommand::SetSpeed { multiplier } => {
-                eng.layout.config.speed_multiplier = multiplier.clamp(0.5, 4.0);
+                eng.layout.config.speed_multiplier = multiplier.clamp(0.5, 16.0);
             }
             ClientCommand::UpdateAdSpot {
                 id,
@@ -236,12 +242,25 @@ fn handle_command(state: &AppState, cmd: ClientCommand) {
                 eng.set_exploration_mode(enabled);
                 emit_snapshot = true;
             }
+            ClientCommand::SetScenario { scenario } => {
+                eng.set_scenario(scenario);
+                emit_snapshot = true;
+            }
+            ClientCommand::TriggerIncident => {
+                eng.trigger_random_incident();
+                emit_snapshot = true;
+            }
             ClientCommand::UpdateConfig { config } => {
                 let prev_explore = eng.layout.config.exploration_mode;
                 let next_explore = config.exploration_mode;
+                let prev_scenario = eng.layout.config.scenario;
+                let next_scenario = config.scenario;
                 eng.layout.config = config;
                 if prev_explore != next_explore {
                     eng.set_exploration_mode(next_explore);
+                }
+                if prev_scenario != next_scenario {
+                    eng.set_scenario(next_scenario);
                 }
                 emit_snapshot = true;
             }

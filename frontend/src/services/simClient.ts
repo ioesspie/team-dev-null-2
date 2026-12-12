@@ -1,4 +1,10 @@
-import type { FestivalLayout, SimConfig, SimFrame, TelemetrySnapshot } from '../types/festival';
+import type {
+  FestivalLayout,
+  FestivalScenario,
+  SimConfig,
+  SimFrame,
+  TelemetrySnapshot,
+} from '../types/festival';
 
 type FrameListener = (frame: SimFrame) => void;
 type TelemetryListener = (telemetry: TelemetrySnapshot) => void;
@@ -101,6 +107,14 @@ export class SimClient {
 
   setExplorationMode(enabled: boolean) {
     this.send({ type: 'set_exploration_mode', enabled });
+  }
+
+  setScenario(scenario: FestivalScenario) {
+    this.send({ type: 'set_scenario', scenario });
+  }
+
+  triggerIncident() {
+    this.send({ type: 'trigger_incident' });
   }
 
   updateConfig(config: SimConfig) {

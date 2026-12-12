@@ -1,4 +1,5 @@
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 use crate::model::Vec2;
 use crate::sim::grid::NavGrid;
@@ -22,19 +23,19 @@ impl FlowField {
         let rows = grid.rows;
         let total = cols * rows;
         let mut distances = vec![f32::INFINITY; total];
-        let mut queue = VecDeque::with_capacity(total / 2);
+        let mut heap: BinaryHeap<Reverse<(u32, usize, usize)>> = BinaryHeap::with_capacity(total / 2);
 
         for &(gc, gr) in goals {
             if gc < cols && gr < rows && !grid.is_blocked(gc, gr) {
                 let idx = gr * cols + gc;
                 if distances[idx] > 0.0 {
                     distances[idx] = 0.0;
-                    queue.push_back((gc, gr));
+                    heap.push(Reverse((0, gc, gr)));
                 }
             }
         }
 
-        // 8-connected neighbors with Euclidean step cost
+        // 8-connected neighbors with Euclidean step cost (roads preferred at 0.45x cost over grass)
         const OFFSETS: [(isize, isize, f32); 8] = [
             (-1, 0, 1.0),
             (1, 0, 1.0),
@@ -46,8 +47,11 @@ impl FlowField {
             (1, 1, 1.4142135),
         ];
 
-        while let Some((c, r)) = queue.pop_front() {
+        while let Some(Reverse((q_cost, c, r))) = heap.pop() {
             let cur_dist = distances[r * cols + c];
+            if (q_cost as f32) * 0.001 > cur_dist + 1e-3 {
+                continue;
+            }
             for &(dc, dr, step) in &OFFSETS {
                 let nc = c as isize + dc;
                 let nr = r as isize + dr;
@@ -66,10 +70,12 @@ impl FlowField {
                     }
                 }
                 let nidx = nr * cols + nc;
-                let ndist = cur_dist + step;
+                let terrain_mult = if grid.is_road_cell(nc, nr) { 0.45 } else { 1.0 };
+                let ndist = cur_dist + step * terrain_mult;
                 if ndist + 1e-4 < distances[nidx] {
                     distances[nidx] = ndist;
-                    queue.push_back((nc, nr));
+                    let key = (ndist * 1000.0).round() as u32;
+                    heap.push(Reverse((key, nc, nr)));
                 }
             }
         }

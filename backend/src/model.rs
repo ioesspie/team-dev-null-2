@@ -86,12 +86,23 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FenceKind {
+    #[default]
+    Fence,
+    Queue,
+    VipQueue,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fence {
     pub id: String,
     pub points: Vec<Vec2>,
     #[serde(default)]
     pub vip: bool,
+    #[serde(default)]
+    pub kind: FenceKind,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +110,14 @@ pub struct Fence {
 pub enum GuardMode {
     Throttle,
     Redirect,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardRole {
+    #[default]
+    Security,
+    Medic,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +141,9 @@ pub struct Guard {
     /// Optional custom patrol waypoints (guard walks home -> wp[0] -> wp[1] -> ...)
     #[serde(default)]
     pub patrol_route: Vec<Vec2>,
+    /// Security guard (default) or Medic (seeks out and treats injured attendees)
+    #[serde(default)]
+    pub role: GuardRole,
 }
 
 fn default_guard_radius() -> f32 {
@@ -196,6 +218,19 @@ fn default_spawn_rate() -> f32 {
     35.0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FestivalScenario {
+    #[default]
+    Normal,
+    HeadlinerRush,
+    WeatherStorm,
+    StageChangeover,
+    PanicStampede,
+    Heatwave,
+    VipSpillover,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimConfig {
     #[serde(default = "default_crowd_size")]
@@ -217,6 +252,9 @@ pub struct SimConfig {
     /// When true, attendees roam and explore the whole festival grounds instead of all rushing stages
     #[serde(default)]
     pub exploration_mode: bool,
+    /// Active festival crowd scenario controlling NPC behaviors
+    #[serde(default)]
+    pub scenario: FestivalScenario,
 }
 
 fn default_crowd_size() -> usize {
@@ -243,6 +281,10 @@ fn default_speed_multiplier() -> f32 {
     1.0
 }
 
+fn default_enjoyment_index() -> u8 {
+    80
+}
+
 impl Default for SimConfig {
     fn default() -> Self {
         Self {
@@ -253,8 +295,27 @@ impl Default for SimConfig {
             injury_exposure_seconds: default_injury_exposure(),
             speed_multiplier: default_speed_multiplier(),
             exploration_mode: false,
+            scenario: FestivalScenario::Normal,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Road {
+    pub id: String,
+    #[serde(default = "default_road_name")]
+    pub name: String,
+    pub points: Vec<Vec2>,
+    #[serde(default = "default_road_width")]
+    pub width: f32,
+}
+
+fn default_road_name() -> String {
+    "Road".into()
+}
+
+fn default_road_width() -> f32 {
+    6.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -280,6 +341,8 @@ pub struct FestivalLayout {
     pub stages: Vec<Stage>,
     #[serde(default)]
     pub fences: Vec<Fence>,
+    #[serde(default)]
+    pub roads: Vec<Road>,
     #[serde(default)]
     pub guards: Vec<Guard>,
     #[serde(default)]
@@ -415,6 +478,7 @@ impl FestivalLayout {
                         Vec2::new(66.0, 37.0),
                     ],
                     vip: false,
+                    kind: FenceKind::Fence,
                 },
                 Fence {
                     id: "fence-bottom".into(),
@@ -424,8 +488,10 @@ impl FestivalLayout {
                         Vec2::new(66.0, 43.0),
                     ],
                     vip: false,
+                    kind: FenceKind::Fence,
                 },
             ],
+            roads: vec![],
             guards: vec![],
             ad_spots: vec![AdSpot {
                 id: "ad-promo".into(),
@@ -466,6 +532,14 @@ impl FestivalLayout {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncidentMarker {
+    pub x: f32,
+    pub y: f32,
+    pub kind: String,
+    pub radius: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InjuryHotspot {
     pub x: f32,
     pub y: f32,
@@ -494,10 +568,14 @@ pub struct TelemetrySnapshot {
     pub running: bool,
     pub evacuating: bool,
     pub exploration_mode: bool,
+    #[serde(default)]
+    pub scenario: FestivalScenario,
     pub total_agents: usize,
     pub vip_count: usize,
     pub queued_count: usize,
     pub injured_count: usize,
+    #[serde(default)]
+    pub treated_count: usize,
     pub at_risk_count: usize,
     pub peak_density: f32,
     pub ad_spot_visits: usize,
@@ -505,7 +583,17 @@ pub struct TelemetrySnapshot {
     pub ad_spot_visits_difficult: usize,
     pub currently_at_ad_spots: usize,
     pub safety_score: u8,
+    #[serde(default = "default_enjoyment_index")]
+    pub enjoyment_index: u8,
+    #[serde(default)]
+    pub early_leavers: usize,
+    #[serde(default)]
+    pub active_incidents: usize,
+    #[serde(default)]
+    pub incident_markers: Vec<IncidentMarker>,
     pub injury_hotspots: Vec<InjuryHotspot>,
     pub stage_counts: Vec<EntityCount>,
     pub ad_spot_counts: Vec<EntityCount>,
+    #[serde(default)]
+    pub entrance_counts: Vec<EntityCount>,
 }

@@ -339,3 +339,96 @@ export function layoutGroupValid(layout: FestivalLayout, movedIds: Set<string>):
   }
   return true;
 }
+
+/**
+ * Returns true if any edge of the specified fences (or all fences if `fenceIds` omitted)
+ * overlaps a stage, guard, advertised spot, gate, or improperly crosses another fence edge.
+ */
+export function fenceEdgesOverlapObjects(
+  layout: FestivalLayout,
+  fenceIds?: Set<string>,
+): boolean {
+  const stagePolys = layout.stages.map((s) =>
+    stagePolygon(s.x, s.y, s.width, s.height, s.rotation ?? 0, s.custom_points),
+  );
+  const gateSegs = layout.gates.map((g) => gateSegment(g));
+
+  for (const f of layout.fences) {
+    if (fenceIds && !fenceIds.has(f.id)) continue;
+    for (let i = 0; i < f.points.length - 1; i++) {
+      const a = f.points[i];
+      const b = f.points[i + 1];
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 0.05) continue;
+
+      for (const poly of stagePolys) {
+        if (segmentOverlapsPolygon(a, b, poly)) return true;
+      }
+      for (const g of layout.guards) {
+        if (distToSegment(g, a, b) < 1.2) return true;
+      }
+      for (const ad of layout.ad_spots) {
+        if (distToSegment(ad, a, b) < 1.5) return true;
+      }
+      for (const [g1, g2] of gateSegs) {
+        if (segmentsIntersectImproperly(a, b, g1, g2)) return true;
+      }
+      // Check against all other fence segments (including non-adjacent segments of the same fence)
+      for (const other of layout.fences) {
+        for (let j = 0; j < other.points.length - 1; j++) {
+          if (other.id === f.id && Math.abs(i - j) <= 1) continue;
+          if (segmentsIntersectImproperly(a, b, other.points[j], other.points[j + 1])) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Simulates merging `nodes` to their average midpoint and returns false if the resulting
+ * merged edges would go outside the land or overlap any stage, guard, ad spot, gate, or fence.
+ */
+export function canMergeFenceNodes(
+  layout: FestivalLayout,
+  nodes: { fenceId: string; vertexIdx: number }[],
+): boolean {
+  if (nodes.length < 2) return false;
+  const coords: Vec2[] = [];
+  for (const n of nodes) {
+    const f = layout.fences.find((x) => x.id === n.fenceId);
+    if (f && f.points[n.vertexIdx]) {
+      coords.push(f.points[n.vertexIdx]);
+    }
+  }
+  if (coords.length < 2) return false;
+  const mid: Vec2 = {
+    x: Math.round((coords.reduce((s, p) => s + p.x, 0) / coords.length) * 10) / 10,
+    y: Math.round((coords.reduce((s, p) => s + p.y, 0) / coords.length) * 10) / 10,
+  };
+  if (!pointInAnyLand(mid.x, mid.y, layout)) return false;
+
+  const next: FestivalLayout = JSON.parse(JSON.stringify(layout));
+  const affectedIds = new Set(nodes.map((n) => n.fenceId));
+  for (const n of nodes) {
+    const f = next.fences.find((x) => x.id === n.fenceId);
+    if (f && f.points[n.vertexIdx]) {
+      f.points[n.vertexIdx] = { x: mid.x, y: mid.y };
+    }
+  }
+  next.fences = next.fences
+    .map((f) => {
+      const deduped: Vec2[] = [];
+      for (const p of f.points) {
+        const prev = deduped[deduped.length - 1];
+        if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.05) {
+          deduped.push(p);
+        }
+      }
+      return { ...f, points: deduped };
+    })
+    .filter((f) => f.points.length >= 2);
+
+  return !fenceEdgesOverlapObjects(next, affectedIds);
+}
