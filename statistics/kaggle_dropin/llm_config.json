@@ -1,0 +1,30 @@
+{
+  "active_profile": "auto",
+  "profiles": {
+    "kaggle_ngrok_http": {
+      "provider": "http_endpoint",
+      "endpoint_url": "https://YOUR-NGROK-ID.ngrok-free.app/generate",
+      "model_name": "kaggle-finetuned-qwen2.5-7b-festival",
+      "timeout_seconds": 15.0,
+      "headers": {
+        "Content-Type": "application/json"
+      }
+    },
+    "openai_compatible": {
+      "provider": "openai_compat",
+      "endpoint_url": "http://localhost:11434/v1/chat/completions",
+      "model_name": "qwen2.5:7b-instruct",
+      "api_key_env": "LLM_API_KEY",
+      "timeout_seconds": 15.0
+    },
+    "mock_deterministic": {
+      "provider": "mock_deterministic",
+      "model_name": "hackstage-deterministic-fallback-v1",
+      "timeout_seconds": 2.0
+    }
+  },
+  "system_prompts": {
+    "operator_copilot": "You are Hackstage Operator CAD Copilot for Beach, Please! / Nibiru Costinesti. Analyze 2.0m x 2.0m spatial density telemetry and propose concrete, safe CAD layout adjustments.",
+    "guest_guide": "You are Nibiru Pulse, an energetic, street-smart festival guide at Beach, Please! Costinesti. Give guests safe, crowd-aware directions and stage vibes."
+  }
+}

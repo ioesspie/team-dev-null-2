@@ -1,0 +1,1020 @@
+{
+  "$defs": {
+    "CADActionSuggestion": {
+      "description": "Structured CAD modification proposed by the Operator Copilot.",
+      "properties": {
+        "action_type": {
+          "enum": [
+            "move_asset",
+            "add_asset",
+            "resize_asset",
+            "widen_corridor",
+            "reroute_crowd",
+            "info"
+          ],
+          "title": "Action Type",
+          "type": "string"
+        },
+        "target_asset_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Asset Id"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "expected_density_delta_pct": {
+          "default": 0.0,
+          "title": "Expected Density Delta Pct",
+          "type": "number"
+        }
+      },
+      "required": [
+        "action_type",
+        "rationale"
+      ],
+      "title": "CADActionSuggestion",
+      "type": "object"
+    },
+    "CopilotCADRequest": {
+      "description": "Request payload for the Operator CAD Copilot.",
+      "properties": {
+        "venue_layout": {
+          "$ref": "#/$defs/VenueLayout"
+        },
+        "metrics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpatialMetricsSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "prompt": {
+          "minLength": 1,
+          "title": "Prompt",
+          "type": "string"
+        },
+        "year_comparison_target": {
+          "anyOf": [
+            {
+              "enum": [
+                "2025",
+                "2026",
+                "2027"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year Comparison Target"
+        }
+      },
+      "required": [
+        "venue_layout",
+        "prompt"
+      ],
+      "title": "CopilotCADRequest",
+      "type": "object"
+    },
+    "CopilotCADResponse": {
+      "description": "Response payload from the Operator CAD Copilot.",
+      "properties": {
+        "reply": {
+          "title": "Reply",
+          "type": "string"
+        },
+        "model_used": {
+          "title": "Model Used",
+          "type": "string"
+        },
+        "mode": {
+          "title": "Mode",
+          "type": "string"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/CADActionSuggestion"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "safety_impact_summary": {
+          "title": "Safety Impact Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reply",
+        "model_used",
+        "mode",
+        "safety_impact_summary"
+      ],
+      "title": "CopilotCADResponse",
+      "type": "object"
+    },
+    "DensityFrame": {
+      "description": "Spatial crowd density matrix (people per square meter) for a single tick.",
+      "properties": {
+        "tick": {
+          "minimum": 0,
+          "title": "Tick",
+          "type": "integer"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "source_mode": {
+          "default": "synthetic",
+          "enum": [
+            "onnx",
+            "torch",
+            "json_snapshot",
+            "synthetic"
+          ],
+          "title": "Source Mode",
+          "type": "string"
+        },
+        "model_name": {
+          "default": "synthetic-gaussian-v1",
+          "title": "Model Name",
+          "type": "string"
+        },
+        "grid_width": {
+          "minimum": 10,
+          "title": "Grid Width",
+          "type": "integer"
+        },
+        "grid_height": {
+          "minimum": 10,
+          "title": "Grid Height",
+          "type": "integer"
+        },
+        "cell_size_m": {
+          "default": 2.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Cell Size M",
+          "type": "number"
+        },
+        "density_grid": {
+          "description": "2D matrix [grid_height][grid_width] in people/m^2.",
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "title": "Density Grid",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tick",
+        "timestamp",
+        "grid_width",
+        "grid_height",
+        "density_grid"
+      ],
+      "title": "DensityFrame",
+      "type": "object"
+    },
+    "EvacuationRoute": {
+      "description": "Density-penalized A* route from an origin cell to the safest exit or target.",
+      "properties": {
+        "origin_x": {
+          "title": "Origin X",
+          "type": "integer"
+        },
+        "origin_y": {
+          "title": "Origin Y",
+          "type": "integer"
+        },
+        "target_exit_id": {
+          "title": "Target Exit Id",
+          "type": "string"
+        },
+        "target_exit_name": {
+          "title": "Target Exit Name",
+          "type": "string"
+        },
+        "path": {
+          "items": {
+            "$ref": "#/$defs/RouteWaypoint"
+          },
+          "title": "Path",
+          "type": "array"
+        },
+        "distance_m": {
+          "minimum": 0.0,
+          "title": "Distance M",
+          "type": "number"
+        },
+        "estimated_time_sec": {
+          "minimum": 0.0,
+          "title": "Estimated Time Sec",
+          "type": "number"
+        },
+        "max_density_along_route_p_m2": {
+          "minimum": 0.0,
+          "title": "Max Density Along Route P M2",
+          "type": "number"
+        },
+        "is_safe": {
+          "title": "Is Safe",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "origin_x",
+        "origin_y",
+        "target_exit_id",
+        "target_exit_name",
+        "distance_m",
+        "estimated_time_sec",
+        "max_density_along_route_p_m2",
+        "is_safe"
+      ],
+      "title": "EvacuationRoute",
+      "type": "object"
+    },
+    "FlowSample": {
+      "description": "Subsampled crowd velocity/gradient vector for 3D visualization.",
+      "properties": {
+        "grid_x": {
+          "title": "Grid X",
+          "type": "integer"
+        },
+        "grid_y": {
+          "title": "Grid Y",
+          "type": "integer"
+        },
+        "vx": {
+          "title": "Vx",
+          "type": "number"
+        },
+        "vy": {
+          "title": "Vy",
+          "type": "number"
+        }
+      },
+      "required": [
+        "grid_x",
+        "grid_y",
+        "vx",
+        "vy"
+      ],
+      "title": "FlowSample",
+      "type": "object"
+    },
+    "GuestGuideRequest": {
+      "description": "Request payload for the Guest Performative Travel Guide.",
+      "properties": {
+        "venue_id": {
+          "default": "costinesti_nibiru",
+          "title": "Venue Id",
+          "type": "string"
+        },
+        "year": {
+          "default": "2026",
+          "enum": [
+            "2025",
+            "2026",
+            "2027"
+          ],
+          "title": "Year",
+          "type": "string"
+        },
+        "current_grid_x": {
+          "default": 30,
+          "minimum": 0,
+          "title": "Current Grid X",
+          "type": "integer"
+        },
+        "current_grid_y": {
+          "default": 38,
+          "minimum": 0,
+          "title": "Current Grid Y",
+          "type": "integer"
+        },
+        "query": {
+          "minLength": 1,
+          "title": "Query",
+          "type": "string"
+        },
+        "mood": {
+          "default": "hype",
+          "title": "Mood",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "GuestGuideRequest",
+      "type": "object"
+    },
+    "GuestGuideResponse": {
+      "description": "Response payload from the Guest Performative Travel Guide.",
+      "properties": {
+        "reply": {
+          "title": "Reply",
+          "type": "string"
+        },
+        "persona": {
+          "title": "Persona",
+          "type": "string"
+        },
+        "model_used": {
+          "title": "Model Used",
+          "type": "string"
+        },
+        "recommended_destination": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recommended Destination"
+        },
+        "suggested_route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvacuationRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "crowd_advisory": {
+          "title": "Crowd Advisory",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reply",
+        "persona",
+        "model_used",
+        "crowd_advisory"
+      ],
+      "title": "GuestGuideResponse",
+      "type": "object"
+    },
+    "HotspotAlert": {
+      "description": "Localized crowd crush or bottleneck alert.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "grid_x": {
+          "title": "Grid X",
+          "type": "integer"
+        },
+        "grid_y": {
+          "title": "Grid Y",
+          "type": "integer"
+        },
+        "world_x_m": {
+          "title": "World X M",
+          "type": "number"
+        },
+        "world_y_m": {
+          "title": "World Y M",
+          "type": "number"
+        },
+        "density_p_m2": {
+          "title": "Density P M2",
+          "type": "number"
+        },
+        "safety_level": {
+          "enum": [
+            "GREEN",
+            "YELLOW",
+            "ORANGE",
+            "RED",
+            "CRITICAL"
+          ],
+          "title": "Safety Level",
+          "type": "string"
+        },
+        "nearest_asset_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nearest Asset Id"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "grid_x",
+        "grid_y",
+        "world_x_m",
+        "world_y_m",
+        "density_p_m2",
+        "safety_level",
+        "message"
+      ],
+      "title": "HotspotAlert",
+      "type": "object"
+    },
+    "RouteWaypoint": {
+      "description": "Single waypoint along a crowd-aware A* path.",
+      "properties": {
+        "grid_x": {
+          "title": "Grid X",
+          "type": "integer"
+        },
+        "grid_y": {
+          "title": "Grid Y",
+          "type": "integer"
+        },
+        "world_x_m": {
+          "title": "World X M",
+          "type": "number"
+        },
+        "world_y_m": {
+          "title": "World Y M",
+          "type": "number"
+        }
+      },
+      "required": [
+        "grid_x",
+        "grid_y",
+        "world_x_m",
+        "world_y_m"
+      ],
+      "title": "RouteWaypoint",
+      "type": "object"
+    },
+    "SafetyRuleFinding": {
+      "description": "Individual safety audit violation or warning.",
+      "properties": {
+        "rule_id": {
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "VIOLATION",
+            "WARNING"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "asset_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asset Id"
+        },
+        "grid_x": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grid X"
+        },
+        "grid_y": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grid Y"
+        }
+      },
+      "required": [
+        "rule_id",
+        "severity",
+        "message"
+      ],
+      "title": "SafetyRuleFinding",
+      "type": "object"
+    },
+    "SafetyValidationReport": {
+      "description": "Pre-simulation CAD safety audit report.",
+      "properties": {
+        "venue_id": {
+          "title": "Venue Id",
+          "type": "string"
+        },
+        "year": {
+          "enum": [
+            "2025",
+            "2026",
+            "2027"
+          ],
+          "title": "Year",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "score_0_to_100": {
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "title": "Score 0 To 100",
+          "type": "number"
+        },
+        "violations": {
+          "items": {
+            "$ref": "#/$defs/SafetyRuleFinding"
+          },
+          "title": "Violations",
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "$ref": "#/$defs/SafetyRuleFinding"
+          },
+          "title": "Warnings",
+          "type": "array"
+        },
+        "exit_coverage_pct": {
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "title": "Exit Coverage Pct",
+          "type": "number"
+        },
+        "min_exit_width_m": {
+          "minimum": 0.0,
+          "title": "Min Exit Width M",
+          "type": "number"
+        },
+        "total_exit_throughput_per_min": {
+          "minimum": 0.0,
+          "title": "Total Exit Throughput Per Min",
+          "type": "number"
+        }
+      },
+      "required": [
+        "venue_id",
+        "year",
+        "passed",
+        "score_0_to_100",
+        "exit_coverage_pct",
+        "min_exit_width_m",
+        "total_exit_throughput_per_min"
+      ],
+      "title": "SafetyValidationReport",
+      "type": "object"
+    },
+    "SpatialMetricsSummary": {
+      "description": "Full statistical telemetry computed by bridge_stats.metrics_engine.",
+      "properties": {
+        "tick": {
+          "title": "Tick",
+          "type": "integer"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "total_headcount": {
+          "minimum": 0,
+          "title": "Total Headcount",
+          "type": "integer"
+        },
+        "mean_density_p_m2": {
+          "minimum": 0.0,
+          "title": "Mean Density P M2",
+          "type": "number"
+        },
+        "peak_density_p_m2": {
+          "minimum": 0.0,
+          "title": "Peak Density P M2",
+          "type": "number"
+        },
+        "p95_density_p_m2": {
+          "minimum": 0.0,
+          "title": "P95 Density P M2",
+          "type": "number"
+        },
+        "overall_safety_level": {
+          "enum": [
+            "GREEN",
+            "YELLOW",
+            "ORANGE",
+            "RED",
+            "CRITICAL"
+          ],
+          "title": "Overall Safety Level",
+          "type": "string"
+        },
+        "crush_risk_score": {
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "title": "Crush Risk Score",
+          "type": "number"
+        },
+        "evacuation_clearance_min": {
+          "minimum": 0.0,
+          "title": "Evacuation Clearance Min",
+          "type": "number"
+        },
+        "zone_metrics": {
+          "items": {
+            "$ref": "#/$defs/ZoneMetric"
+          },
+          "title": "Zone Metrics",
+          "type": "array"
+        },
+        "hotspots": {
+          "items": {
+            "$ref": "#/$defs/HotspotAlert"
+          },
+          "title": "Hotspots",
+          "type": "array"
+        },
+        "flow_vectors_sample": {
+          "items": {
+            "$ref": "#/$defs/FlowSample"
+          },
+          "title": "Flow Vectors Sample",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tick",
+        "timestamp",
+        "total_headcount",
+        "mean_density_p_m2",
+        "peak_density_p_m2",
+        "p95_density_p_m2",
+        "overall_safety_level",
+        "crush_risk_score",
+        "evacuation_clearance_min"
+      ],
+      "title": "SpatialMetricsSummary",
+      "type": "object"
+    },
+    "TickSnapshot": {
+      "description": "Complete cached snapshot for a single simulation tick.",
+      "properties": {
+        "tick": {
+          "title": "Tick",
+          "type": "integer"
+        },
+        "layout": {
+          "$ref": "#/$defs/VenueLayout"
+        },
+        "density_frame": {
+          "$ref": "#/$defs/DensityFrame"
+        },
+        "metrics": {
+          "$ref": "#/$defs/SpatialMetricsSummary"
+        }
+      },
+      "required": [
+        "tick",
+        "layout",
+        "density_frame",
+        "metrics"
+      ],
+      "title": "TickSnapshot",
+      "type": "object"
+    },
+    "VenueAsset": {
+      "description": "A 3D CAD object placed on the 2.0m x 2.0m spatial festival grid.",
+      "properties": {
+        "id": {
+          "description": "Unique asset identifier (e.g. 'stage_main_01').",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "description": "Human-readable label.",
+          "title": "Name",
+          "type": "string"
+        },
+        "asset_type": {
+          "enum": [
+            "stage",
+            "exit_gate",
+            "medical_tent",
+            "bar_food",
+            "vip_deck",
+            "sound_tower",
+            "sanitation",
+            "security_checkpoint",
+            "obstacle",
+            "walkway"
+          ],
+          "title": "Asset Type",
+          "type": "string"
+        },
+        "grid_x": {
+          "description": "Top-left X cell index on grid.",
+          "minimum": 0,
+          "title": "Grid X",
+          "type": "integer"
+        },
+        "grid_y": {
+          "description": "Top-left Y cell index on grid.",
+          "minimum": 0,
+          "title": "Grid Y",
+          "type": "integer"
+        },
+        "width_cells": {
+          "description": "Width in 2.0m grid cells.",
+          "minimum": 1,
+          "title": "Width Cells",
+          "type": "integer"
+        },
+        "height_cells": {
+          "description": "Depth/height in 2.0m grid cells.",
+          "minimum": 1,
+          "title": "Height Cells",
+          "type": "integer"
+        },
+        "rotation_deg": {
+          "default": 0.0,
+          "description": "Yaw rotation in degrees.",
+          "title": "Rotation Deg",
+          "type": "number"
+        },
+        "capacity_per_tick": {
+          "default": 0,
+          "description": "Nominal crowd capacity.",
+          "minimum": 0,
+          "title": "Capacity Per Tick",
+          "type": "integer"
+        },
+        "throughput_per_min": {
+          "default": 0.0,
+          "description": "Gate/corridor throughput in people/min.",
+          "minimum": 0.0,
+          "title": "Throughput Per Min",
+          "type": "number"
+        },
+        "is_walkable": {
+          "default": false,
+          "description": "Whether crowd agents can traverse this asset's cells.",
+          "title": "Is Walkable",
+          "type": "boolean"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "asset_type",
+        "grid_x",
+        "grid_y",
+        "width_cells",
+        "height_cells"
+      ],
+      "title": "VenueAsset",
+      "type": "object"
+    },
+    "VenueLayout": {
+      "description": "Complete multi-year CAD layout for Beach, Please! / Nibiru (Costinesti).",
+      "properties": {
+        "venue_id": {
+          "default": "costinesti_nibiru",
+          "title": "Venue Id",
+          "type": "string"
+        },
+        "venue_name": {
+          "default": "Beach, Please! / Nibiru Costinesti",
+          "title": "Venue Name",
+          "type": "string"
+        },
+        "year": {
+          "default": "2026",
+          "enum": [
+            "2025",
+            "2026",
+            "2027"
+          ],
+          "title": "Year",
+          "type": "string"
+        },
+        "grid_width": {
+          "default": 60,
+          "maximum": 500,
+          "minimum": 10,
+          "title": "Grid Width",
+          "type": "integer"
+        },
+        "grid_height": {
+          "default": 45,
+          "maximum": 500,
+          "minimum": 10,
+          "title": "Grid Height",
+          "type": "integer"
+        },
+        "cell_size_m": {
+          "default": 2.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Cell Size M",
+          "type": "number"
+        },
+        "assets": {
+          "items": {
+            "$ref": "#/$defs/VenueAsset"
+          },
+          "title": "Assets",
+          "type": "array"
+        },
+        "created_at": {
+          "default": "2026-07-10T20:00:00Z",
+          "title": "Created At",
+          "type": "string"
+        },
+        "notes": {
+          "default": "",
+          "title": "Notes",
+          "type": "string"
+        }
+      },
+      "title": "VenueLayout",
+      "type": "object"
+    },
+    "ZoneMetric": {
+      "description": "Aggregated crowd statistics around a specific venue asset.",
+      "properties": {
+        "asset_id": {
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "asset_name": {
+          "title": "Asset Name",
+          "type": "string"
+        },
+        "asset_type": {
+          "enum": [
+            "stage",
+            "exit_gate",
+            "medical_tent",
+            "bar_food",
+            "vip_deck",
+            "sound_tower",
+            "sanitation",
+            "security_checkpoint",
+            "obstacle",
+            "walkway"
+          ],
+          "title": "Asset Type",
+          "type": "string"
+        },
+        "cell_count": {
+          "minimum": 0,
+          "title": "Cell Count",
+          "type": "integer"
+        },
+        "total_headcount": {
+          "minimum": 0.0,
+          "title": "Total Headcount",
+          "type": "number"
+        },
+        "mean_density_p_m2": {
+          "minimum": 0.0,
+          "title": "Mean Density P M2",
+          "type": "number"
+        },
+        "peak_density_p_m2": {
+          "minimum": 0.0,
+          "title": "Peak Density P M2",
+          "type": "number"
+        },
+        "safety_level": {
+          "enum": [
+            "GREEN",
+            "YELLOW",
+            "ORANGE",
+            "RED",
+            "CRITICAL"
+          ],
+          "title": "Safety Level",
+          "type": "string"
+        },
+        "utilization_pct": {
+          "minimum": 0.0,
+          "title": "Utilization Pct",
+          "type": "number"
+        }
+      },
+      "required": [
+        "asset_id",
+        "asset_name",
+        "asset_type",
+        "cell_count",
+        "total_headcount",
+        "mean_density_p_m2",
+        "peak_density_p_m2",
+        "safety_level",
+        "utilization_pct"
+      ],
+      "title": "ZoneMetric",
+      "type": "object"
+    }
+  },
+  "description": "Root bundle used to export all contracts to schemas.json.",
+  "properties": {
+    "venue_layout": {
+      "$ref": "#/$defs/VenueLayout"
+    },
+    "density_frame": {
+      "$ref": "#/$defs/DensityFrame"
+    },
+    "spatial_metrics": {
+      "$ref": "#/$defs/SpatialMetricsSummary"
+    },
+    "evacuation_route": {
+      "$ref": "#/$defs/EvacuationRoute"
+    },
+    "safety_report": {
+      "$ref": "#/$defs/SafetyValidationReport"
+    },
+    "copilot_request": {
+      "$ref": "#/$defs/CopilotCADRequest"
+    },
+    "copilot_response": {
+      "$ref": "#/$defs/CopilotCADResponse"
+    },
+    "guest_request": {
+      "$ref": "#/$defs/GuestGuideRequest"
+    },
+    "guest_response": {
+      "$ref": "#/$defs/GuestGuideResponse"
+    },
+    "tick_snapshot": {
+      "$ref": "#/$defs/TickSnapshot"
+    }
+  },
+  "required": [
+    "venue_layout",
+    "density_frame",
+    "spatial_metrics",
+    "evacuation_route",
+    "safety_report",
+    "copilot_request",
+    "copilot_response",
+    "guest_request",
+    "guest_response",
+    "tick_snapshot"
+  ],
+  "title": "MasterSchemaBundle",
+  "type": "object"
+}
