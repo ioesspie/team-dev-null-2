@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import { Compass, Cross, HeartPulse, Shield, Siren } from 'lucide-react';
 import { simClient } from '../services/simClient';
 import { useFestivalStore } from '../store/useFestivalStore';
 import type { FestivalLayout, Vec2 } from '../types/festival';
 import {
   canMergeFenceNodes,
+  fitGateAtPoint,
+  fitStageAtCenter,
   gateOverlapsObjects,
   layoutGroupValid,
   pointOverlapsOtherObjects,
   stageFitsInLand,
+  stageShapePolygon,
 } from '../utils/geometry';
 import {
   type CadGuidesState,
@@ -580,10 +584,7 @@ function hitTest(layout: FestivalLayout, pt: Vec2, edgeTol: number): string | nu
   }
   for (let i = layout.stages.length - 1; i >= 0; i--) {
     const s = layout.stages[i];
-    const cx = s.x + s.width / 2;
-    const cy = s.y + s.height / 2;
-    const local = rotatePoint(pt.x, pt.y, cx, cy, -(s.rotation ?? 0));
-    if (local.x >= s.x && local.x <= s.x + s.width && local.y >= s.y && local.y <= s.y + s.height) {
+    if (pointInPolygon(pt.x, pt.y, stageShapePolygon(s))) {
       return s.id;
     }
   }
@@ -592,8 +593,8 @@ function hitTest(layout: FestivalLayout, pt: Vec2, edgeTol: number): string | nu
   const landHit = hitTestLandParcel(layout, pt, edgeTol);
   if (landHit) return landHit;
   for (const r of layout.roads ?? []) {
-    const halfW = Math.max(edgeTol, (r.width ?? 6) * 0.5);
     for (let i = 0; i < r.points.length - 1; i++) {
+      const halfW = Math.max(edgeTol, (r.edge_widths?.[i] ?? r.width ?? 6) * 0.5);
       if (distToSegment(pt, r.points[i], r.points[i + 1]) <= halfW) return r.id;
     }
   }
@@ -732,6 +733,7 @@ export function BlueprintCanvas() {
     vertexIdx: number;
     linked: { fenceId: string; vertexIdx: number }[];
   } | null>(null);
+  const draggingRoadVertexRef = useRef<{ roadId: string; vertexIdx: number } | null>(null);
   const draggingEdgeRef = useRef<{
     fenceId: string;
     edgeIndex: number;
@@ -1087,6 +1089,7 @@ export function BlueprintCanvas() {
         selectedEdge,
         showHeatmap,
         showZones,
+        simLayers,
         colorMode,
         telemetry,
       } = store;
@@ -1248,41 +1251,98 @@ export function BlueprintCanvas() {
         }
       }
 
-      // Roads / Walkways (3-pass seamless union so intersecting roads fuse cleanly into continuous junctions!)
+      // Roads / Walkways (2-pass seamless union with per-edge widths, strictly clipped to land boundaries!)
       const allRoads = (layout.roads ?? []).filter((rd) => rd.points.length >= 2);
-      if (allRoads.length > 0) {
+      if (allRoads.length > 0 && (mode !== 'simulate' || simLayers.roads)) {
         ctx.save();
+        // Clip roads strictly inside active land parcels so wide roads never spill outside the land boundary
+        const clipLands = getLandPolys(layout);
+        if (clipLands.length > 0) {
+          ctx.beginPath();
+          for (const land of clipLands) {
+            if (land.points.length < 3) continue;
+            ctx.moveTo(offsetX + land.points[0].x * scale, offsetY - land.points[0].y * scale);
+            for (let i = 1; i < land.points.length; i++) {
+              ctx.lineTo(offsetX + land.points[i].x * scale, offsetY - land.points[i].y * scale);
+            }
+            ctx.closePath();
+          }
+          ctx.clip();
+        }
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        const traceRoad = (pts: Vec2[]) => {
-          ctx.beginPath();
-          ctx.moveTo(offsetX + pts[0].x * scale, offsetY - pts[0].y * scale);
-          for (let i = 1; i < pts.length; i++) {
-            ctx.lineTo(offsetX + pts[i].x * scale, offsetY - pts[i].y * scale);
-          }
-        };
-
-        // Pass 1: All outer kerbs / selection borders first
+        // Pass 1: All outer kerbs / selection borders first (per-edge width)
         for (const rd of allRoads) {
           const selected = selectedSet.has(rd.id);
-          const roadPx = Math.max(6, (rd.width ?? 6) * scale);
-          traceRoad(rd.points);
           ctx.strokeStyle = selected ? '#38bdf8' : '#475569';
-          ctx.lineWidth = roadPx + (selected ? 4 : 2);
-          ctx.stroke();
+          for (let i = 0; i < rd.points.length - 1; i++) {
+            const a = rd.points[i];
+            const b = rd.points[i + 1];
+            const segPx = Math.max(6, (rd.edge_widths?.[i] ?? rd.width ?? 6) * scale);
+            ctx.beginPath();
+            ctx.moveTo(offsetX + a.x * scale, offsetY - a.y * scale);
+            ctx.lineTo(offsetX + b.x * scale, offsetY - b.y * scale);
+            ctx.lineWidth = segPx + (selected ? 4 : 2);
+            ctx.stroke();
+          }
         }
 
-        // Pass 2: All asphalt surfaces on top of all kerbs — intersecting roads unite with zero seam!
+        // Pass 2: All asphalt surfaces on top of all kerbs — intersecting/widened roads unite with zero seam!
         for (const rd of allRoads) {
           const selected = selectedSet.has(rd.id);
-          const roadPx = Math.max(6, (rd.width ?? 6) * scale);
-          traceRoad(rd.points);
           ctx.strokeStyle = selected ? '#334155' : '#2b2f38';
-          ctx.lineWidth = roadPx;
-          ctx.stroke();
+          for (let i = 0; i < rd.points.length - 1; i++) {
+            const a = rd.points[i];
+            const b = rd.points[i + 1];
+            const segPx = Math.max(6, (rd.edge_widths?.[i] ?? rd.width ?? 6) * scale);
+            ctx.beginPath();
+            ctx.moveTo(offsetX + a.x * scale, offsetY - a.y * scale);
+            ctx.lineTo(offsetX + b.x * scale, offsetY - b.y * scale);
+            ctx.lineWidth = segPx;
+            ctx.stroke();
+          }
         }
         ctx.restore();
+
+        // Selected Road vertex handles & midpoint '+' split handles (Edit Mode — just like Fences!)
+        if (mode === 'edit') {
+          for (const rd of allRoads) {
+            if (!selectedSet.has(rd.id)) continue;
+            for (let i = 0; i < rd.points.length; i++) {
+              const p = rd.points[i];
+              const px = offsetX + p.x * scale;
+              const py = offsetY - p.y * scale;
+              ctx.beginPath();
+              ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+              ctx.fillStyle = '#ffffff';
+              ctx.fill();
+              ctx.strokeStyle = '#38bdf8';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+            }
+            if (selectedId === rd.id) {
+              for (let i = 0; i < rd.points.length - 1; i++) {
+                const a = rd.points[i];
+                const b = rd.points[i + 1];
+                const mx = offsetX + ((a.x + b.x) / 2) * scale;
+                const my = offsetY - ((a.y + b.y) / 2) * scale;
+                ctx.beginPath();
+                ctx.arc(mx, my, 5, 0, Math.PI * 2);
+                ctx.fillStyle = '#0f172a';
+                ctx.fill();
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+                ctx.fillStyle = '#e0f2fe';
+                ctx.font = '700 10px Inter, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('+', mx, my + 3.5);
+                ctx.textAlign = 'start';
+              }
+            }
+          }
+        }
       }
 
       // Active Road Draft Preview (under objects, never blocked!)
@@ -1363,21 +1423,33 @@ export function BlueprintCanvas() {
 
       const frame = simClient.latestFrame;
 
-      // Advertised Spots (Architectural Octagon Pavilion + Concentric Attraction Zone)
-      for (const ad of layout.ad_spots) {
+      // Advertised Spots & Fun Activities (distinct architectural icons + concentric attraction zones)
+      for (const ad of mode !== 'simulate' || simLayers.adSpots ? layout.ad_spots : []) {
         const cx = offsetX + ad.x * scale;
         const cy = offsetY - ad.y * scale;
         const selected = selectedSet.has(ad.id);
         const singleSelected = selectedId === ad.id;
         const rPx = ad.radius * scale;
+        const adKind = ad.kind ?? 'ad';
 
-        if (showZones || mode === 'edit') {
+        const palette =
+          adKind === 'ferris'
+            ? { fill: 'rgba(217, 70, 239, 0.08)', stroke: 'rgba(232, 121, 249, 0.55)', inner: 'rgba(232, 121, 249, 0.22)', coreFill: 'rgba(192, 38, 211, 0.28)', coreStroke: '#e879f9', accent: '#f5d0fe', label: '#f5d0fe' }
+            : adKind === 'arcade'
+              ? { fill: 'rgba(139, 92, 246, 0.08)', stroke: 'rgba(167, 139, 250, 0.55)', inner: 'rgba(167, 139, 250, 0.22)', coreFill: 'rgba(124, 58, 237, 0.28)', coreStroke: '#a78bfa', accent: '#ddd6fe', label: '#ddd6fe' }
+              : adKind === 'food'
+                ? { fill: 'rgba(245, 158, 11, 0.08)', stroke: 'rgba(251, 191, 36, 0.55)', inner: 'rgba(251, 191, 36, 0.22)', coreFill: 'rgba(217, 119, 6, 0.28)', coreStroke: '#fbbf24', accent: '#fde68a', label: '#fde68a' }
+                : adKind === 'chill'
+                  ? { fill: 'rgba(20, 184, 166, 0.08)', stroke: 'rgba(45, 212, 191, 0.55)', inner: 'rgba(45, 212, 191, 0.22)', coreFill: 'rgba(13, 148, 136, 0.28)', coreStroke: '#2dd4bf', accent: '#99f6e4', label: '#99f6e4' }
+                  : { fill: 'rgba(16, 185, 129, 0.065)', stroke: 'rgba(52, 211, 153, 0.55)', inner: 'rgba(52, 211, 153, 0.22)', coreFill: 'rgba(16, 185, 129, 0.22)', coreStroke: '#34d399', accent: '#6ee7b7', label: '#a7f3d0' };
+
+        if ((showZones && simLayers.zones) || mode === 'edit') {
           ctx.beginPath();
           ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
-          ctx.fillStyle = ad.active ? 'rgba(16, 185, 129, 0.065)' : 'rgba(113, 113, 122, 0.035)';
+          ctx.fillStyle = ad.active ? palette.fill : 'rgba(113, 113, 122, 0.035)';
           ctx.fill();
           ctx.setLineDash([5, 4]);
-          ctx.strokeStyle = ad.active ? 'rgba(52, 211, 153, 0.55)' : 'rgba(113, 113, 122, 0.35)';
+          ctx.strokeStyle = ad.active ? palette.stroke : 'rgba(113, 113, 122, 0.35)';
           ctx.lineWidth = selected ? 1.8 : 1.1;
           ctx.stroke();
           ctx.setLineDash([]);
@@ -1385,41 +1457,119 @@ export function BlueprintCanvas() {
           // Inner subtle beacon ring
           ctx.beginPath();
           ctx.arc(cx, cy, rPx * 0.42, 0, Math.PI * 2);
-          ctx.strokeStyle = ad.active ? 'rgba(52, 211, 153, 0.22)' : 'rgba(113, 113, 122, 0.15)';
+          ctx.strokeStyle = ad.active ? palette.inner : 'rgba(113, 113, 122, 0.15)';
           ctx.lineWidth = 0.9;
           ctx.stroke();
         }
 
-        // Architectural Octagon Pavilion Icon (rotatable)
-        const coreR = Math.max(7, 1.5 * scale);
+        const coreR = Math.max(7.5, 1.6 * scale);
         const adRot = ad.rotation ?? 0;
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(-adRot);
-        ctx.beginPath();
-        for (let k = 0; k < 8; k++) {
-          const ang = (Math.PI / 4) * k + Math.PI / 8;
-          const px = Math.cos(ang) * coreR;
-          const py = Math.sin(ang) * coreR;
-          if (k === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-        ctx.fillStyle = ad.active ? 'rgba(16, 185, 129, 0.22)' : 'rgba(63, 63, 70, 0.35)';
-        ctx.fill();
-        ctx.strokeStyle = selected ? '#ffffff' : ad.active ? '#34d399' : '#71717a';
-        ctx.lineWidth = selected ? 2 : 1.4;
-        ctx.stroke();
+        if (adKind === 'ferris') {
+          // Ferris Wheel: outer rim + 8 spokes + passenger gondolas
+          ctx.beginPath();
+          ctx.arc(0, 0, coreR * 1.15, 0, Math.PI * 2);
+          ctx.fillStyle = ad.active ? palette.coreFill : 'rgba(63, 63, 70, 0.35)';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : ad.active ? palette.coreStroke : '#71717a';
+          ctx.lineWidth = selected ? 2.2 : 1.7;
+          ctx.stroke();
+          for (let k = 0; k < 8; k++) {
+            const ang = (Math.PI / 4) * k;
+            const gx = Math.cos(ang) * coreR * 1.15;
+            const gy = Math.sin(ang) * coreR * 1.15;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(gx, gy);
+            ctx.strokeStyle = ad.active ? palette.accent : '#a1a1aa';
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(gx, gy, 2.2, 0, Math.PI * 2);
+            ctx.fillStyle = ad.active ? '#f0abfc' : '#a1a1aa';
+            ctx.fill();
+          }
+          ctx.beginPath();
+          ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+        } else if (adKind === 'arcade') {
+          // Arcade / Games: rounded square neon booth + diamond star center
+          ctx.beginPath();
+          ctx.roundRect(-coreR, -coreR, coreR * 2, coreR * 2, 3);
+          ctx.fillStyle = ad.active ? palette.coreFill : 'rgba(63, 63, 70, 0.35)';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : ad.active ? palette.coreStroke : '#71717a';
+          ctx.lineWidth = selected ? 2.2 : 1.6;
+          ctx.stroke();
+          const s = coreR * 0.48;
+          ctx.beginPath();
+          ctx.moveTo(0, -s);
+          ctx.lineTo(s, 0);
+          ctx.lineTo(0, s);
+          ctx.lineTo(-s, 0);
+          ctx.closePath();
+          ctx.fillStyle = ad.active ? palette.accent : '#a1a1aa';
+          ctx.fill();
+        } else if (adKind === 'food') {
+          // Food & Drinks: rectangular market pavilion with warm awning stripes
+          ctx.beginPath();
+          ctx.roundRect(-coreR * 1.15, -coreR * 0.85, coreR * 2.3, coreR * 1.7, 2.5);
+          ctx.fillStyle = ad.active ? palette.coreFill : 'rgba(63, 63, 70, 0.35)';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : ad.active ? palette.coreStroke : '#71717a';
+          ctx.lineWidth = selected ? 2.2 : 1.6;
+          ctx.stroke();
+          ctx.strokeStyle = ad.active ? palette.accent : '#a1a1aa';
+          ctx.lineWidth = 1.1;
+          for (const sx of [-coreR * 0.55, 0, coreR * 0.55]) {
+            ctx.beginPath();
+            ctx.moveTo(sx, -coreR * 0.8);
+            ctx.lineTo(sx, coreR * 0.8);
+            ctx.stroke();
+          }
+        } else if (adKind === 'chill') {
+          // Chill Lounge: soft concentric lounge rings
+          ctx.beginPath();
+          ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+          ctx.fillStyle = ad.active ? palette.coreFill : 'rgba(63, 63, 70, 0.35)';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : ad.active ? palette.coreStroke : '#71717a';
+          ctx.lineWidth = selected ? 2.2 : 1.6;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(0, 0, coreR * 0.5, 0, Math.PI * 2);
+          ctx.strokeStyle = ad.active ? palette.accent : '#a1a1aa';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        } else {
+          // Architectural Octagon Pavilion Icon for Advertised Spot
+          ctx.beginPath();
+          for (let k = 0; k < 8; k++) {
+            const ang = (Math.PI / 4) * k + Math.PI / 8;
+            const px = Math.cos(ang) * coreR;
+            const py = Math.sin(ang) * coreR;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.fillStyle = ad.active ? palette.coreFill : 'rgba(63, 63, 70, 0.35)';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : ad.active ? palette.coreStroke : '#71717a';
+          ctx.lineWidth = selected ? 2 : 1.4;
+          ctx.stroke();
 
-        // Center crosshair inside pavilion
-        ctx.beginPath();
-        ctx.moveTo(-3, 0);
-        ctx.lineTo(3, 0);
-        ctx.moveTo(0, -3);
-        ctx.lineTo(0, 3);
-        ctx.strokeStyle = ad.active ? '#6ee7b7' : '#a1a1aa';
-        ctx.lineWidth = 1;
-        ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(-3, 0);
+          ctx.lineTo(3, 0);
+          ctx.moveTo(0, -3);
+          ctx.lineTo(0, 3);
+          ctx.strokeStyle = ad.active ? palette.accent : '#a1a1aa';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
 
         // Rotation handle stem when selected in Move or Modify Mode
         if (singleSelected && isMoveOrModify) {
@@ -1427,14 +1577,14 @@ export function BlueprintCanvas() {
           ctx.beginPath();
           ctx.moveTo(0, -coreR);
           ctx.lineTo(0, -rotDist);
-          ctx.strokeStyle = '#34d399';
+          ctx.strokeStyle = palette.coreStroke;
           ctx.lineWidth = 1.2;
           ctx.stroke();
           ctx.beginPath();
           ctx.arc(0, -rotDist, 4.5, 0, Math.PI * 2);
           ctx.fillStyle = '#ffffff';
           ctx.fill();
-          ctx.strokeStyle = '#10b981';
+          ctx.strokeStyle = palette.coreStroke;
           ctx.lineWidth = 1.5;
           ctx.stroke();
         }
@@ -1446,15 +1596,15 @@ export function BlueprintCanvas() {
           const hy = cy;
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(hx - 4, hy - 4, 8, 8);
-          ctx.strokeStyle = '#10b981';
+          ctx.strokeStyle = palette.coreStroke;
           ctx.lineWidth = 1.5;
           ctx.strokeRect(hx - 4, hy - 4, 8, 8);
-          ctx.fillStyle = '#a7f3d0';
+          ctx.fillStyle = palette.label;
           ctx.font = '9px ui-monospace, monospace';
           ctx.fillText(`R=${ad.radius}m`, hx + 7, hy + 3);
         }
 
-        ctx.fillStyle = ad.active ? '#a7f3d0' : '#a1a1aa';
+        ctx.fillStyle = ad.active ? palette.label : '#a1a1aa';
         ctx.font = '600 9.5px ui-monospace, monospace';
         ctx.textAlign = 'center';
         ctx.fillText(
@@ -1466,7 +1616,7 @@ export function BlueprintCanvas() {
       }
 
       // Guards (Tactical Diamond Schematic — dynamically patrolling in SIM Mode!)
-      for (let gi = 0; gi < layout.guards.length; gi++) {
+      for (let gi = 0; gi < (mode !== 'simulate' || simLayers.staff ? layout.guards.length : 0); gi++) {
         const g = layout.guards[gi];
         const liveX =
           mode === 'simulate' && frame && frame.guardPositions.length >= (gi + 1) * 2
@@ -1614,8 +1764,11 @@ export function BlueprintCanvas() {
           ctx.setLineDash([]);
         }
 
-        const isMedic = g.role === 'medic';
-        if (showZones || mode === 'edit') {
+        const isAlarmMedic = g.role === 'medic_alarm' || g.role === 'medic';
+        const isPatrolMedic = g.role === 'medic_patrol';
+        const isStaticMedic = g.role === 'medic_static';
+        const isMedic = isAlarmMedic || isPatrolMedic || isStaticMedic;
+        if ((showZones && simLayers.zones) || mode === 'edit') {
           ctx.beginPath();
           ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
           ctx.fillStyle = isMedic ? 'rgba(244, 63, 94, 0.07)' : 'rgba(34, 211, 238, 0.06)';
@@ -1631,8 +1784,8 @@ export function BlueprintCanvas() {
           ctx.setLineDash([]);
         }
 
-        // Redirect vector arrow (security guards only; medics seek injured automatically)
-        if (!isMedic && g.mode === 'redirect') {
+        // Redirect vector arrow (static security guards only; moving guards & medics move dynamically)
+        if (!isMedic && !(g.mobile ?? true) && g.mode === 'redirect') {
           const arrowLen = Math.max(20, rPx * 0.72);
           const tx = cx + Math.cos(g.redirect_angle) * arrowLen;
           const ty = cy - Math.sin(g.redirect_angle) * arrowLen;
@@ -1669,34 +1822,145 @@ export function BlueprintCanvas() {
           }
         }
 
-        // Tactical guard diamond OR medical red/white cross badge for Medics
-        const dr = Math.max(6.5, 1.25 * scale);
-        if (isMedic) {
+        // Distinct icons for all 5 staff types: Static Guard, Moving Patrol, Alarm Medic, Patrol Medic, Static Medic
+        const dr = Math.max(7.2, 1.3 * scale);
+        if (isStaticMedic) {
+          // Static Medic: Deep crimson rounded First-Aid Station square with white cross + corner ticks
+          const rSq = dr * 0.28;
           ctx.beginPath();
-          ctx.arc(cx, cy, dr, 0, Math.PI * 2);
-          ctx.fillStyle = '#e11d48';
+          ctx.roundRect(cx - dr, cy - dr, dr * 2, dr * 2, rSq);
+          ctx.fillStyle = '#9f1239';
           ctx.fill();
           ctx.strokeStyle = selected ? '#ffffff' : '#fda4af';
-          ctx.lineWidth = selected ? 2.2 : 1.5;
+          ctx.lineWidth = selected ? 2.2 : 1.7;
           ctx.stroke();
-          // Crisp white medical cross
-          const arm = dr * 0.55;
-          const thick = Math.max(2, dr * 0.28);
+          // White medical cross
+          const arm = dr * 0.56;
+          const thick = Math.max(2.2, dr * 0.28);
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(cx - arm, cy - thick / 2, arm * 2, thick);
           ctx.fillRect(cx - thick / 2, cy - arm, thick, arm * 2);
-        } else {
+          // Small roof/station peak accent at top
           ctx.beginPath();
-          ctx.moveTo(cx, cy - dr);
-          ctx.lineTo(cx + dr, cy);
-          ctx.lineTo(cx, cy + dr);
-          ctx.lineTo(cx - dr, cy);
+          ctx.moveTo(cx - dr * 0.5, cy - dr - 2);
+          ctx.lineTo(cx, cy - dr - 5.5);
+          ctx.lineTo(cx + dr * 0.5, cy - dr - 2);
+          ctx.strokeStyle = '#fda4af';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        } else if (isAlarmMedic) {
+          // Alarm Medic: Red emergency siren circle + gold outer ring + top siren rays + white cross
+          ctx.beginPath();
+          ctx.arc(cx, cy, dr + 2.2, 0, Math.PI * 2);
+          ctx.strokeStyle = selected ? '#ffffff' : 'rgba(253, 224, 71, 0.85)';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, dr, 0, Math.PI * 2);
+          ctx.fillStyle = '#dc2626';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : '#fde047';
+          ctx.lineWidth = selected ? 2.2 : 1.6;
+          ctx.stroke();
+
+          // Siren beacon rays at top
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.5;
+          for (const ang of [-Math.PI / 2 - 0.5, -Math.PI / 2, -Math.PI / 2 + 0.5]) {
+            ctx.beginPath();
+            ctx.moveTo(cx + Math.cos(ang) * (dr + 3.2), cy + Math.sin(ang) * (dr + 3.2));
+            ctx.lineTo(cx + Math.cos(ang) * (dr + 6.5), cy + Math.sin(ang) * (dr + 6.5));
+            ctx.stroke();
+          }
+
+          // White cross
+          const arm = dr * 0.52;
+          const thick = Math.max(2, dr * 0.26);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(cx - arm, cy - thick / 2, arm * 2, thick);
+          ctx.fillRect(cx - thick / 2, cy - arm, thick, arm * 2);
+        } else if (isPatrolMedic) {
+          // Patrol Medic: Rose-pink hexagon badge + white cross + side motion chevrons
+          ctx.beginPath();
+          for (let i = 0; i < 6; i++) {
+            const ang = (Math.PI / 3) * i - Math.PI / 6;
+            const hx = cx + Math.cos(ang) * (dr * 1.08);
+            const hy = cy + Math.sin(ang) * (dr * 1.08);
+            if (i === 0) ctx.moveTo(hx, hy);
+            else ctx.lineTo(hx, hy);
+          }
           ctx.closePath();
-          ctx.fillStyle = 'rgba(6, 182, 212, 0.25)';
+          ctx.fillStyle = '#e11d48';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : '#fda4af';
+          ctx.lineWidth = selected ? 2.2 : 1.6;
+          ctx.stroke();
+
+          // White cross
+          const arm = dr * 0.48;
+          const thick = Math.max(2, dr * 0.25);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(cx - arm, cy - thick / 2, arm * 2, thick);
+          ctx.fillRect(cx - thick / 2, cy - arm, thick, arm * 2);
+
+          // Tiny patrol chevrons on left & right
+          ctx.strokeStyle = '#ffe4e6';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(cx + dr + 2.5, cy - 3);
+          ctx.lineTo(cx + dr + 5.5, cy);
+          ctx.lineTo(cx + dr + 2.5, cy + 3);
+          ctx.moveTo(cx - dr - 2.5, cy - 3);
+          ctx.lineTo(cx - dr - 5.5, cy);
+          ctx.lineTo(cx - dr - 2.5, cy + 3);
+          ctx.stroke();
+        } else if (g.mobile ?? true) {
+          // Moving Patrol Guard: Tactical sky-blue diamond + crisp white double chevron (>>)
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - dr * 1.1);
+          ctx.lineTo(cx + dr * 1.1, cy);
+          ctx.lineTo(cx, cy + dr * 1.1);
+          ctx.lineTo(cx - dr * 1.1, cy);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(2, 132, 199, 0.88)';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : '#38bdf8';
+          ctx.lineWidth = selected ? 2.2 : 1.7;
+          ctx.stroke();
+
+          // Inner double-chevron patrol arrows
+          const ch = dr * 0.38;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(cx - ch * 0.9, cy - ch * 0.75);
+          ctx.lineTo(cx - ch * 0.1, cy);
+          ctx.lineTo(cx - ch * 0.9, cy + ch * 0.75);
+          ctx.moveTo(cx + ch * 0.1, cy - ch * 0.75);
+          ctx.lineTo(cx + ch * 0.9, cy);
+          ctx.lineTo(cx + ch * 0.1, cy + ch * 0.75);
+          ctx.stroke();
+        } else {
+          // Static Guard: Classic heater shield crest in deep teal + white center post emblem
+          ctx.beginPath();
+          ctx.moveTo(cx - dr * 0.88, cy - dr * 0.82);
+          ctx.lineTo(cx + dr * 0.88, cy - dr * 0.82);
+          ctx.lineTo(cx + dr * 0.88, cy + dr * 0.05);
+          ctx.quadraticCurveTo(cx + dr * 0.75, cy + dr * 0.78, cx, cy + dr * 1.08);
+          ctx.quadraticCurveTo(cx - dr * 0.75, cy + dr * 0.78, cx - dr * 0.88, cy + dr * 0.05);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(14, 116, 144, 0.9)';
           ctx.fill();
           ctx.strokeStyle = selected ? '#ffffff' : '#22d3ee';
-          ctx.lineWidth = selected ? 2 : 1.5;
+          ctx.lineWidth = selected ? 2.2 : 1.7;
           ctx.stroke();
+
+          // Inner static shield emblem (vertical bar + center dot)
+          ctx.beginPath();
+          ctx.arc(cx, cy - dr * 0.08, Math.max(2, dr * 0.26), 0, Math.PI * 2);
+          ctx.fillStyle = '#e0f2fe';
+          ctx.fill();
         }
 
         // Radius resize handle when selected in Modify Mode
@@ -1718,15 +1982,19 @@ export function BlueprintCanvas() {
         ctx.font = '600 9px ui-monospace, monospace';
         ctx.textAlign = 'center';
         ctx.fillText(
-          isMedic
-            ? 'MEDIC'
-            : isMobile
-              ? g.mode === 'redirect'
-                ? 'PATROL [DIR]'
-                : 'PATROL [THR]'
-              : g.mode === 'redirect'
-                ? 'STATIC [DIR]'
-                : 'STATIC [THR]',
+          isStaticMedic
+            ? 'MED POST'
+            : isAlarmMedic
+              ? 'ALARM MED'
+              : isPatrolMedic
+                ? 'PATROL MED'
+                : isMobile
+                  ? g.mode === 'redirect'
+                    ? 'PATROL [DIR]'
+                    : 'PATROL [THR]'
+                  : g.mode === 'redirect'
+                    ? 'STATIC [DIR]'
+                    : 'STATIC [THR]',
           cx,
           cy + dr + 11,
         );
@@ -1734,7 +2002,7 @@ export function BlueprintCanvas() {
       }
 
       // Stages (Modeled Shapes, Per-Corner Radii, Custom Extra Edges, Rotation, Resize)
-      for (const s of layout.stages) {
+      for (const s of mode !== 'simulate' || simLayers.stages ? layout.stages : []) {
         const sw = s.width * scale;
         const sh = s.height * scale;
         const cx = offsetX + (s.x + s.width / 2) * scale;
@@ -1890,7 +2158,7 @@ export function BlueprintCanvas() {
         }
       }
 
-      for (const g of layout.gates) {
+      for (const g of mode !== 'simulate' || simLayers.fences ? layout.gates : []) {
         const cx = offsetX + g.x * scale;
         const cy = offsetY - g.y * scale;
         const rot = g.rotation ?? 0;
@@ -2058,7 +2326,7 @@ export function BlueprintCanvas() {
       }
 
       // Fences (Schematic CAD Barrier Line + Post Ticks + Individual Selected Edge Highlight)
-      for (const f of layout.fences) {
+      for (const f of mode !== 'simulate' || simLayers.fences ? layout.fences : []) {
         if (f.points.length < 2) continue;
         const selected = selectedSet.has(f.id);
         const singleSelected = selectedId === f.id;
@@ -2668,7 +2936,7 @@ export function BlueprintCanvas() {
       }
 
       // Crowd Agents (Simulate Mode)
-      if (mode === 'simulate' && frame && frame.agentCount > 0) {
+      if (mode === 'simulate' && simLayers.crowd && frame && frame.agentCount > 0) {
         const dotR = Math.max(2.0, scale * 0.28);
         for (let i = 0; i < frame.agentCount; i++) {
           const ax = offsetX + frame.positions[i * 2] * scale;
@@ -2838,7 +3106,12 @@ export function BlueprintCanvas() {
       }
 
       // Pulsing Problematic-People Incident Rings (FIGHT / SHOVING / DISTURBANCE)
-      if (mode === 'simulate' && telemetry?.incident_markers && telemetry.incident_markers.length > 0) {
+      if (
+        mode === 'simulate' &&
+        simLayers.incidents &&
+        telemetry?.incident_markers &&
+        telemetry.incident_markers.length > 0
+      ) {
         const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 190);
         for (const inc of telemetry.incident_markers) {
           const ix = offsetX + inc.x * scale;
@@ -3246,7 +3519,14 @@ export function BlueprintCanvas() {
         activeTool === 'guard_throttle' ||
         activeTool === 'guard_redirect' ||
         activeTool === 'guard_medic' ||
+        activeTool === 'guard_medic_alarm' ||
+        activeTool === 'guard_medic_patrol' ||
+        activeTool === 'guard_medic_static' ||
         activeTool === 'ad_spot' ||
+        activeTool === 'fun_ferris' ||
+        activeTool === 'fun_arcade' ||
+        activeTool === 'fun_food' ||
+        activeTool === 'fun_chill' ||
         activeTool === 'gate_entrance' ||
         activeTool === 'gate_vip' ||
         activeTool === 'gate_exit' ||
@@ -3260,12 +3540,58 @@ export function BlueprintCanvas() {
       ) {
         const hw = hoverWorldRef.current;
         const outside = hasLandBoundary && !pointInAnyLand(hw.x, hw.y, layout);
+
+        // Live auto-shrink ghost preview for Stages so the user sees the fitted size before clicking!
+        const isStageTool =
+          activeTool === 'stage_main' ||
+          activeTool === 'stage_second' ||
+          activeTool === 'stage_tent' ||
+          activeTool === 'stage_vip';
+        let stageFitFailed = false;
+        if (!outside && isStageTool) {
+          const defW =
+            activeTool === 'stage_main' ? 16 : activeTool === 'stage_second' ? 14 : activeTool === 'stage_vip' ? 14 : 12;
+          const defH =
+            activeTool === 'stage_main' ? 24 : activeTool === 'stage_second' ? 18 : activeTool === 'stage_vip' ? 16 : 12;
+          const fitted = fitStageAtCenter(hw.x, hw.y, defW, defH, layout, 2);
+          if (fitted) {
+            const gx = offsetX + fitted.x * scale;
+            const gy = offsetY - (fitted.y + fitted.height) * scale;
+            const gw = fitted.width * scale;
+            const gh = fitted.height * scale;
+            ctx.save();
+            ctx.setLineDash([5, 3]);
+            ctx.fillStyle = fitted.shrunk
+              ? 'rgba(250, 204, 21, 0.14)'
+              : 'rgba(56, 189, 248, 0.12)';
+            ctx.strokeStyle = fitted.shrunk ? '#facc15' : '#38bdf8';
+            ctx.lineWidth = 1.6;
+            ctx.fillRect(gx, gy, gw, gh);
+            ctx.strokeRect(gx, gy, gw, gh);
+            ctx.setLineDash([]);
+            ctx.fillStyle = fitted.shrunk ? '#fef08a' : '#bae6fd';
+            ctx.font = '600 9.5px ui-monospace, monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(
+              `${fitted.width}×${fitted.height}m${fitted.shrunk ? ' (FIT)' : ''}`,
+              gx + gw / 2,
+              gy + gh / 2 + 3,
+            );
+            ctx.textAlign = 'start';
+            ctx.restore();
+          } else {
+            stageFitFailed = true;
+          }
+        }
+
         const overlapping =
           !outside &&
-          activeTool !== 'fence' &&
-          activeTool !== 'gate_entrance' &&
-          activeTool !== 'gate_vip' &&
-          pointOverlapsOtherObjects(hw, layout);
+          (stageFitFailed ||
+            (activeTool !== 'fence' &&
+              activeTool !== 'gate_entrance' &&
+              activeTool !== 'gate_vip' &&
+              !isStageTool &&
+              pointOverlapsOtherObjects(hw, layout)));
         if (outside || overlapping) {
           const hs = hoverScreenRef.current;
           const label = outside ? 'OUTSIDE LAND' : 'OVERLAPPING';
@@ -3853,7 +4179,14 @@ export function BlueprintCanvas() {
               }
             }
           }
-          if (selGuard.mode === 'redirect') {
+          if (
+            !(selGuard.mobile ?? true) &&
+            selGuard.role !== 'medic' &&
+            selGuard.role !== 'medic_alarm' &&
+            selGuard.role !== 'medic_patrol' &&
+            selGuard.role !== 'medic_static' &&
+            selGuard.mode === 'redirect'
+          ) {
             const arrowDist = Math.max(20 / viewRef.current.scale, selGuard.radius * 0.72);
             const tx = selGuard.x + Math.cos(selGuard.redirect_angle) * arrowDist;
             const ty = selGuard.y + Math.sin(selGuard.redirect_angle) * arrowDist;
@@ -3975,6 +4308,40 @@ export function BlueprintCanvas() {
               ];
               setSelectedNodesCount(1);
               startFenceVertexDrag(ef.id, ei + 1);
+              return;
+            }
+          }
+        }
+
+        // 0g-road. Selected Road vertex handles & midpoint '+' split handles (like Fences!)
+        const selRoad = (store.layout.roads ?? []).find((r) => r.id === store.selectedId);
+        if (selRoad) {
+          for (let i = 0; i < selRoad.points.length; i++) {
+            const p = selRoad.points[i];
+            if (Math.hypot(rawPt.x - p.x, rawPt.y - p.y) <= handleTol) {
+              draggingRoadVertexRef.current = { roadId: selRoad.id, vertexIdx: i };
+              return;
+            }
+          }
+          for (let ei = 0; ei < selRoad.points.length - 1; ei++) {
+            const a = selRoad.points[ei];
+            const b = selRoad.points[ei + 1];
+            const mx = (a.x + b.x) / 2;
+            const my = (a.y + b.y) / 2;
+            if (Math.hypot(rawPt.x - mx, rawPt.y - my) <= handleTol) {
+              const nextPts = [...selRoad.points];
+              const inserted = store.snapToGrid
+                ? { x: Math.round(mx), y: Math.round(my) }
+                : { x: mx, y: my };
+              nextPts.splice(ei + 1, 0, inserted);
+              const curWidths = Array.from(
+                { length: selRoad.points.length - 1 },
+                (_, idx) => selRoad.edge_widths?.[idx] ?? selRoad.width ?? 6,
+              );
+              const splitW = curWidths[ei] ?? selRoad.width ?? 6;
+              curWidths.splice(ei, 1, splitW, splitW);
+              store.updateRoad(selRoad.id, { points: nextPts, edge_widths: curWidths });
+              draggingRoadVertexRef.current = { roadId: selRoad.id, vertexIdx: ei + 1 };
               return;
             }
           }
@@ -4256,10 +4623,13 @@ export function BlueprintCanvas() {
         break;
       }
       case 'road': {
-        // Roads can be placed freely anywhere (under stages, fences, guards, gates, etc.)
+        // Roads can go under any object, but must stay inside the land boundary!
         if (e.detail >= 2) return;
         const draft = roadDraftRef.current;
         const pt = resolveDraftPoint(rawPt, draft, e.shiftKey, null);
+        if (!pointInOrOnAnyLand(pt.x, pt.y, store.layout)) {
+          return;
+        }
         const last = draft[draft.length - 1];
         if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.25) {
           draft.push(pt);
@@ -4334,9 +4704,8 @@ export function BlueprintCanvas() {
                 : 'tent';
         const sw = kind === 'main' ? 16 : kind === 'second' ? 14 : kind === 'vip' ? 14 : 12;
         const sh = kind === 'main' ? 24 : kind === 'second' ? 18 : kind === 'vip' ? 16 : 12;
-        const sx = Math.round(sitePt.x - sw / 2);
-        const sy = Math.round(sitePt.y - sh / 2);
-        if (!stageFitsInLand(sx, sy, sw, sh, 0, store.layout)) {
+        const fitted = fitStageAtCenter(sitePt.x, sitePt.y, sw, sh, store.layout, 2);
+        if (!fitted) {
           return;
         }
         store.addStage({
@@ -4350,10 +4719,10 @@ export function BlueprintCanvas() {
                   ? 'VIP Stage'
                   : 'DJ Tent',
           kind,
-          x: sx,
-          y: sy,
-          width: sw,
-          height: sh,
+          x: fitted.x,
+          y: fitted.y,
+          width: fitted.width,
+          height: fitted.height,
           capacity: kind === 'main' ? 1500 : kind === 'second' ? 900 : kind === 'vip' ? 250 : 500,
           popularity: kind === 'main' ? 1.0 : kind === 'second' ? 0.7 : kind === 'vip' ? 1.2 : 0.5,
           active: true,
@@ -4362,38 +4731,77 @@ export function BlueprintCanvas() {
       }
       case 'guard_throttle':
       case 'guard_redirect':
-      case 'guard_medic': {
+      case 'guard_medic':
+      case 'guard_medic_alarm':
+      case 'guard_medic_patrol':
+      case 'guard_medic_static': {
         if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout) || pointOverlapsOtherObjects(sitePt, store.layout)) {
           return;
         }
-        const isMedic = store.activeTool === 'guard_medic';
-        const isMoving = store.activeTool === 'guard_redirect' || isMedic;
+        const tool = store.activeTool;
+        const role =
+          tool === 'guard_medic_static'
+            ? 'medic_static'
+            : tool === 'guard_medic_patrol'
+              ? 'medic_patrol'
+              : tool === 'guard_medic_alarm' || tool === 'guard_medic'
+                ? 'medic_alarm'
+                : 'security';
+        const isMoving =
+          tool === 'guard_redirect' ||
+          role === 'medic_alarm' ||
+          role === 'medic_patrol';
+        const name =
+          role === 'medic_static'
+            ? 'Static Medic'
+            : role === 'medic_patrol'
+              ? 'Patrol Medic'
+              : role === 'medic_alarm'
+                ? 'Alarm Medic'
+                : isMoving
+                  ? 'Moving Guard'
+                  : 'Static Guard';
         store.addGuard({
-          id: uid(isMedic ? 'medic' : 'guard'),
-          name: isMedic ? 'Medic' : isMoving ? 'Moving Guard' : 'Static Guard',
+          id: uid(role === 'security' ? 'guard' : 'medic'),
+          name,
           x: sitePt.x,
           y: sitePt.y,
-          radius: isMedic ? 12 : 10,
-          mode: isMoving && !isMedic ? 'redirect' : 'throttle',
+          radius: role === 'security' ? 10 : 12,
+          mode: tool === 'guard_redirect' ? 'redirect' : 'throttle',
           redirect_angle: -1.2,
           queue_capacity: 16,
           mobile: isMoving,
-          role: isMedic ? 'medic' : 'security',
+          role,
         });
         break;
       }
-      case 'ad_spot': {
+      case 'ad_spot':
+      case 'fun_ferris':
+      case 'fun_arcade':
+      case 'fun_food':
+      case 'fun_chill': {
         if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout) || pointOverlapsOtherObjects(sitePt, store.layout)) {
           return;
         }
+        const meta =
+          store.activeTool === 'fun_ferris'
+            ? { kind: 'ferris' as const, name: 'Ferris Wheel', radius: 22, pull: 0.85, dwell: 14 }
+            : store.activeTool === 'fun_arcade'
+              ? { kind: 'arcade' as const, name: 'Arcade / Games', radius: 18, pull: 0.8, dwell: 12 }
+              : store.activeTool === 'fun_food'
+                ? { kind: 'food' as const, name: 'Food & Drinks', radius: 20, pull: 0.8, dwell: 10 }
+                : store.activeTool === 'fun_chill'
+                  ? { kind: 'chill' as const, name: 'Chill Lounge', radius: 18, pull: 0.7, dwell: 11 }
+                  : { kind: 'ad' as const, name: 'Advertised Spot', radius: 18, pull: 0.75, dwell: 8 };
         store.addAdSpot({
-          id: uid('ad'),
-          name: 'Advertised Spot',
+          id: uid(meta.kind === 'ad' ? 'ad' : 'fun'),
+          name: meta.name,
+          kind: meta.kind,
           x: sitePt.x,
           y: sitePt.y,
-          radius: 18,
-          pull_strength: 0.75,
-          dwell_seconds: 9,
+          radius: meta.radius,
+          pull_strength: meta.pull,
+          dwell_seconds: meta.dwell,
           active: true,
         });
         break;
@@ -4435,7 +4843,11 @@ export function BlueprintCanvas() {
       }
       case 'gate_exit':
       case 'gate_queue': {
-        if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout) || pointOverlapsOtherObjects(sitePt, store.layout)) {
+        if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout)) {
+          return;
+        }
+        const fittedGate = fitGateAtPoint(sitePt.x, sitePt.y, 12, 0, store.layout, 1);
+        if (!fittedGate) {
           return;
         }
         const kind = store.activeTool === 'gate_queue' ? 'queue' : 'exit';
@@ -4445,7 +4857,7 @@ export function BlueprintCanvas() {
           kind,
           x: sitePt.x,
           y: sitePt.y,
-          width: 12,
+          width: fittedGate.width,
           spawn_rate: 0,
         });
         break;
@@ -5147,6 +5559,22 @@ export function BlueprintCanvas() {
       return;
     }
 
+    const rDrag = draggingRoadVertexRef.current;
+    if (rDrag) {
+      const road = (store.layout.roads ?? []).find((r) => r.id === rDrag.roadId);
+      if (road && road.points[rDrag.vertexIdx]) {
+        let snapped = clientToWorld(e.clientX, e.clientY, { snap: true, clampSite: false });
+        if ((store.orthoMode || e.shiftKey) && road.points.length >= 2) {
+          const anchorIdx = rDrag.vertexIdx > 0 ? rDrag.vertexIdx - 1 : 1;
+          snapped = applyOrtho(road.points[anchorIdx], snapped);
+        }
+        snapped = clampPointToLand(snapped, store.layout);
+        const nextPts = road.points.map((p, idx) => (idx === rDrag.vertexIdx ? snapped : p));
+        store.updateRoad(road.id, { points: nextPts });
+      }
+      return;
+    }
+
     const vDrag = draggingFenceVertexRef.current;
     if (vDrag) {
       const fence = store.layout.fences.find((f) => f.id === vDrag.fenceId);
@@ -5710,6 +6138,7 @@ export function BlueprintCanvas() {
     resizingGateRef.current = null;
     draggingGroupRef.current = null;
     draggingFenceVertexRef.current = null;
+    draggingRoadVertexRef.current = null;
     draggingEdgeRef.current = null;
     draggingLandVertexRef.current = null;
     draggingGuardWaypointRef.current = null;
@@ -5805,6 +6234,97 @@ export function BlueprintCanvas() {
           </div>
         );
       })()}
+
+      {/* Patrol Placement Variant Switcher Pill */}
+      {mode === 'edit' &&
+        !editingRouteGuardId &&
+        (activeTool === 'guard_redirect' || activeTool === 'guard_throttle') && (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-2 py-1 rounded-md bg-[#1e1e22]/95 border border-cyan-500/45 shadow-lg text-[10.5px]"
+          >
+            <span className="text-[9.5px] font-mono uppercase tracking-wider text-cyan-300/80 pr-1.5 border-r border-[#3a3a42]">
+              Place Patrol
+            </span>
+            <button
+              type="button"
+              onClick={() => useFestivalStore.getState().setActiveTool('guard_redirect')}
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded transition ${
+                activeTool === 'guard_redirect'
+                  ? 'bg-sky-500/25 text-sky-200 border border-sky-400/60 font-medium'
+                  : 'text-[#a1a1aa] hover:text-white hover:bg-[#2c2c32] border border-transparent'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5 text-sky-400" />
+              Moving Patrol
+            </button>
+            <button
+              type="button"
+              onClick={() => useFestivalStore.getState().setActiveTool('guard_throttle')}
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded transition ${
+                activeTool === 'guard_throttle'
+                  ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/60 font-medium'
+                  : 'text-[#a1a1aa] hover:text-white hover:bg-[#2c2c32] border border-transparent'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5 text-cyan-400" />
+              Static Guard
+            </button>
+          </div>
+        )}
+
+      {/* Medic Placement Variant Switcher Pill */}
+      {mode === 'edit' &&
+        !editingRouteGuardId &&
+        (activeTool === 'guard_medic' ||
+          activeTool === 'guard_medic_alarm' ||
+          activeTool === 'guard_medic_patrol' ||
+          activeTool === 'guard_medic_static') && (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-2 py-1 rounded-md bg-[#1e1e22]/95 border border-rose-500/45 shadow-lg text-[10.5px]"
+          >
+            <span className="text-[9.5px] font-mono uppercase tracking-wider text-rose-300/80 pr-1.5 border-r border-[#3a3a42]">
+              Place Medic
+            </span>
+            <button
+              type="button"
+              onClick={() => useFestivalStore.getState().setActiveTool('guard_medic_alarm')}
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded transition ${
+                activeTool === 'guard_medic_alarm' || activeTool === 'guard_medic'
+                  ? 'bg-red-500/25 text-red-200 border border-amber-400/70 font-medium'
+                  : 'text-[#a1a1aa] hover:text-white hover:bg-[#2c2c32] border border-transparent'
+              }`}
+            >
+              <Siren className="w-3.5 h-3.5 text-amber-400" />
+              Alarm
+            </button>
+            <button
+              type="button"
+              onClick={() => useFestivalStore.getState().setActiveTool('guard_medic_patrol')}
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded transition ${
+                activeTool === 'guard_medic_patrol'
+                  ? 'bg-rose-500/25 text-rose-200 border border-rose-400/70 font-medium'
+                  : 'text-[#a1a1aa] hover:text-white hover:bg-[#2c2c32] border border-transparent'
+              }`}
+            >
+              <HeartPulse className="w-3.5 h-3.5 text-rose-400" />
+              Patrol
+            </button>
+            <button
+              type="button"
+              onClick={() => useFestivalStore.getState().setActiveTool('guard_medic_static')}
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded transition ${
+                activeTool === 'guard_medic_static'
+                  ? 'bg-pink-900/50 text-pink-200 border border-pink-400/70 font-medium'
+                  : 'text-[#a1a1aa] hover:text-white hover:bg-[#2c2c32] border border-transparent'
+              }`}
+            >
+              <Cross className="w-3.5 h-3.5 text-pink-300" />
+              Static
+            </button>
+          </div>
+        )}
 
       {/* Compact Fence Length & Active Drawing CAD Pill */}
       {(activeTool === 'fence' || draftCount > 0) && (

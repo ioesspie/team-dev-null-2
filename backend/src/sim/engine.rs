@@ -4,10 +4,12 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::model::{
-    EntityCount, FenceKind, FestivalLayout, FestivalScenario, GateKind, GuardMode, GuardRole,
-    IncidentMarker, StageKind, TelemetrySnapshot, Vec2,
+    AdSpotKind, EntityCount, FenceKind, FestivalLayout, FestivalScenario, GateKind, GuardMode,
+    GuardRole, IncidentMarker, StageKind, TelemetrySnapshot, Vec2,
 };
-use crate::sim::flow_field::{goal_cells_around_stage, goal_cells_disk, FlowField};
+use crate::sim::flow_field::{
+    goal_cells_around_stage, goal_cells_disk, has_line_of_sight, shortest_path_waypoint, FlowField,
+};
 use crate::sim::grid::{dist_to_seg, point_in_polygon, NavGrid};
 use crate::sim::metrics::DensityTracker;
 use crate::sim::spatial_hash::SpatialHash;
@@ -67,7 +69,11 @@ pub struct Agent {
     pub wander_phase: f32,
     pub heading_bias: f32,
     pub interest_timer: f32,
+    pub last_bored_ad: Option<usize>,
     pub pause_timer: f32,
+    pub stuck_timer: f32,
+    pub nav_waypoint: Option<Vec2>,
+    pub nav_repath_timer: f32,
     /// 0.0 = rowdy (enjoys packed crowds), 1.0 = peaceful (prefers calm open spaces)
     pub peace_index: f32,
     /// 0.0 = miserable (may leave early), 1.0 = having a great time
@@ -103,6 +109,9 @@ pub struct SimEngine {
     pub guard_positions: Vec<Vec2>,
     guard_route_indices: Vec<usize>,
     guard_route_forward: Vec<bool>,
+    /// Stable `queue_slot` ticket of the injured patient currently carried (Alarm/Patrol) or treated (Static)
+    medic_carrying_ticket: Vec<Option<u32>>,
+    guard_wander_targets: Vec<Option<Vec2>>,
 
     pub tick: u64,
     pub sim_time_sec: f32,
@@ -174,6 +183,8 @@ impl SimEngine {
         let guard_positions: Vec<Vec2> = layout.guards.iter().map(|g| Vec2::new(g.x, g.y)).collect();
         let guard_route_indices = vec![1usize; layout.guards.len()];
         let guard_route_forward = vec![true; layout.guards.len()];
+        let medic_carrying_ticket = vec![None; layout.guards.len()];
+        let guard_wander_targets = vec![None; layout.guards.len()];
 
         let mut engine = Self {
             layout,
@@ -191,6 +202,8 @@ impl SimEngine {
             guard_positions,
             guard_route_indices,
             guard_route_forward,
+            medic_carrying_ticket,
+            guard_wander_targets,
             tick: 0,
             sim_time_sec: 0.0,
             running: false,
@@ -260,6 +273,8 @@ impl SimEngine {
         self.guard_positions = self.layout.guards.iter().map(|g| Vec2::new(g.x, g.y)).collect();
         self.guard_route_indices = vec![1usize; self.layout.guards.len()];
         self.guard_route_forward = vec![true; self.layout.guards.len()];
+        self.medic_carrying_ticket = vec![None; self.layout.guards.len()];
+        self.guard_wander_targets = vec![None; self.layout.guards.len()];
         self.next_queue_ticket = 1;
         self.next_group_id = 1;
         self.spawn_group_id = 0;
@@ -915,7 +930,7 @@ impl SimEngine {
                 let max_x = self.nav_grid.origin_x + self.nav_grid.world_w - 1.0;
                 let min_y = self.nav_grid.origin_y + 1.0;
                 let max_y = self.nav_grid.origin_y + self.nav_grid.world_h - 1.0;
-                let base_vip = self.layout.config.vip_ratio.clamp(0.05, 0.15);
+                let base_vip = self.layout.config.vip_ratio.clamp(0.0, 0.25);
                 let vip_prob = if self.layout.config.scenario == FestivalScenario::VipSpillover {
                     (base_vip * 2.2).clamp(0.12, 0.35)
                 } else {
@@ -987,7 +1002,11 @@ impl SimEngine {
                         wander_phase,
                         heading_bias,
                         interest_timer,
+                        last_bored_ad: None,
                         pause_timer: 0.0,
+                        stuck_timer: 0.0,
+                        nav_waypoint: None,
+                        nav_repath_timer: 0.0,
                         peace_index,
                         enjoyment,
                         is_vip,
@@ -1013,7 +1032,7 @@ impl SimEngine {
                 continue;
             }
             let rate = if is_vip_gate {
-                gate.spawn_rate * self.layout.config.vip_ratio.clamp(0.05, 0.15) * 3.0
+                gate.spawn_rate * self.layout.config.vip_ratio.clamp(0.0, 0.25) * 3.0
             } else {
                 gate.spawn_rate.max(1.0)
             };
@@ -1067,7 +1086,7 @@ impl SimEngine {
 
                 let ticket = self.next_queue_ticket;
                 self.next_queue_ticket = self.next_queue_ticket.wrapping_add(1);
-                let base_vip = self.layout.config.vip_ratio.clamp(0.05, 0.15);
+                let base_vip = self.layout.config.vip_ratio.clamp(0.0, 0.25);
                 let vip_prob = if self.layout.config.scenario == FestivalScenario::VipSpillover {
                     (base_vip * 2.2).clamp(0.12, 0.35)
                 } else {
@@ -1117,7 +1136,11 @@ impl SimEngine {
                     wander_phase,
                     heading_bias,
                     interest_timer,
+                    last_bored_ad: None,
                     pause_timer: 0.0,
+                    stuck_timer: 0.0,
+                    nav_waypoint: None,
+                    nav_repath_timer: 0.0,
                     peace_index,
                     enjoyment,
                     is_vip,
@@ -1155,7 +1178,7 @@ impl SimEngine {
                     1.25
                 }
             } else {
-                (gate.width * 2.2).clamp(6.0, 32.0)
+                (gate.width * 2.2).clamp(2.0, 32.0)
             };
             self.gate_service_accumulators[gi] += throughput * dt;
             let ready = self.gate_service_accumulators[gi].floor() as usize;
@@ -1464,22 +1487,169 @@ impl SimEngine {
             self.guard_positions = self.layout.guards.iter().map(|g| Vec2::new(g.x, g.y)).collect();
             self.guard_route_indices = vec![1usize; self.layout.guards.len()];
             self.guard_route_forward = vec![true; self.layout.guards.len()];
+            self.medic_carrying_ticket = vec![None; self.layout.guards.len()];
         }
-        let mut medic_treated: Vec<usize> = Vec::new();
+        if self.medic_carrying_ticket.len() != self.layout.guards.len() {
+            self.medic_carrying_ticket = vec![None; self.layout.guards.len()];
+        }
+        if self.guard_wander_targets.len() != self.layout.guards.len() {
+            self.guard_wander_targets = vec![None; self.layout.guards.len()];
+        }
+        let move_staff_avoiding_obstacles = |grid: &NavGrid, gpos: &mut Vec2, target: Vec2, speed: f32, dt: f32| {
+            let direct_dist = (target.x - gpos.x).hypot(target.y - gpos.y);
+            if direct_dist <= 1e-4 {
+                return;
+            }
+            // True shortest collision-free path via 8-connected A* on NavGrid (with O(1) straight-line fast path)
+            let steer_target = shortest_path_waypoint(grid, *gpos, target, 4000).unwrap_or(target);
+            let to_x = steer_target.x - gpos.x;
+            let to_y = steer_target.y - gpos.y;
+            let dist = (to_x * to_x + to_y * to_y).sqrt();
+            if dist <= 1e-4 {
+                return;
+            }
+            let dir_x = to_x / dist;
+            let dir_y = to_y / dist;
+            let step = (speed * dt).min(direct_dist);
+            gpos.x += dir_x * step;
+            gpos.y += dir_y * step;
+            grid.resolve_obstacles(gpos, AGENT_RADIUS * 1.25);
+        };
+
+        // Deferred medic actions so we don't fight borrows inside the guard loop
+        let mut medic_treated: Vec<(usize, usize)> = Vec::new(); // (guard_idx, agent_idx)
+        let mut medic_carry_move: Vec<(usize, Vec2)> = Vec::new(); // (agent_idx, new_pos)
+        let mut medic_handoffs: Vec<(usize, usize, u32)> = Vec::new(); // (from_gi, to_static_gi, ticket)
+        let mut medic_pickups: Vec<(usize, u32)> = Vec::new(); // (gi, ticket)
+
+        // Precompute static medic indices for fast nearest-free-static lookup
+        let static_medic_indices: Vec<usize> = self
+            .layout
+            .guards
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.role == GuardRole::MedicStatic)
+            .map(|(i, _)| i)
+            .collect();
+
+        // Map ticket -> agent_idx for O(1) patient lookup
+        let ticket_to_agent: HashMap<u32, usize> = self
+            .agents
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !a.exited && a.state == AgentState::Injured)
+            .map(|(idx, a)| (a.queue_slot, idx))
+            .collect();
+
+        // Clear any stale tickets whose patient is no longer injured
+        for slot in &mut self.medic_carrying_ticket {
+            if let Some(t) = *slot {
+                if !ticket_to_agent.contains_key(&t) {
+                    *slot = None;
+                }
+            }
+        }
+
+        // Track tickets already claimed by any medic (so 2 medics don't grab the same patient)
+        let mut claimed_tickets: std::collections::HashSet<u32> = self
+            .medic_carrying_ticket
+            .iter()
+            .filter_map(|&t| t)
+            .collect();
+
         for (gi, g) in self.layout.guards.iter().enumerate() {
-            // Medic AI: actively searches for injured attendees, rushes to grab & help them,
-            // and follows custom patrol route when no injured person is nearby!
-            if g.role == GuardRole::Medic {
+            // 1. STATIC MEDIC (First-Aid Post): stays fixed, treats 1 patient at a time
+            if g.role == GuardRole::MedicStatic {
+                let post = Vec2::new(g.x, g.y);
+                self.guard_positions[gi] = post;
+                if let Some(t) = self.medic_carrying_ticket[gi] {
+                    if let Some(&p_idx) = ticket_to_agent.get(&t) {
+                        medic_carry_move.push((p_idx, Vec2::new(post.x + 0.5, post.y)));
+                        medic_treated.push((gi, p_idx));
+                    }
+                } else {
+                    // Free static medic: accept any unclaimed injured attendee right next to the post
+                    for (idx, a) in self.agents.iter().enumerate() {
+                        if a.exited || a.state != AgentState::Injured || claimed_tickets.contains(&a.queue_slot) {
+                            continue;
+                        }
+                        if (a.pos.x - post.x).hypot(a.pos.y - post.y) <= 2.6 {
+                            claimed_tickets.insert(a.queue_slot);
+                            medic_pickups.push((gi, a.queue_slot));
+                            medic_treated.push((gi, idx));
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // 2. ALARM MEDIC & PATROL MEDIC: pick up 1 injured patient at a time and bring to nearest free Static Medic!
+            if matches!(g.role, GuardRole::MedicAlarm | GuardRole::MedicPatrol) {
                 let mut gpos = self.guard_positions[gi];
-                let search_r = (g.radius * 4.5).max(55.0);
+
+                // Case A: Already carrying a patient -> transport to nearest non-busy Static Medic!
+                if let Some(t) = self.medic_carrying_ticket[gi] {
+                    if let Some(&p_idx) = ticket_to_agent.get(&t) {
+                        // Find nearest free Static Medic (not currently treating a patient)
+                        let mut best_free_static: Option<(usize, f32)> = None;
+                        let mut best_any_static: Option<(usize, f32)> = None;
+                        for &si in &static_medic_indices {
+                            let sp = Vec2::new(self.layout.guards[si].x, self.layout.guards[si].y);
+                            let d = (sp.x - gpos.x).hypot(sp.y - gpos.y);
+                            if best_any_static.map(|(_, bd)| d < bd).unwrap_or(true) {
+                                best_any_static = Some((si, d));
+                            }
+                            let busy = self.medic_carrying_ticket[si].is_some()
+                                || medic_handoffs.iter().any(|&(_, to_si, _)| to_si == si);
+                            if !busy && best_free_static.map(|(_, bd)| d < bd).unwrap_or(true) {
+                                best_free_static = Some((si, d));
+                            }
+                        }
+
+                        if let Some((si, dist)) = best_free_static {
+                            let sp = Vec2::new(self.layout.guards[si].x, self.layout.guards[si].y);
+                            if dist <= 2.3 {
+                                medic_handoffs.push((gi, si, t));
+                                medic_carry_move.push((p_idx, Vec2::new(sp.x + 0.5, sp.y)));
+                            } else {
+                                move_staff_avoiding_obstacles(&self.nav_grid, &mut gpos, sp, 3.3, dt);
+                                medic_carry_move.push((p_idx, Vec2::new(gpos.x + 0.45, gpos.y)));
+                            }
+                        } else if let Some((si, dist)) = best_any_static {
+                            // All static medics are currently busy -> wait near the nearest static medic
+                            let sp = Vec2::new(self.layout.guards[si].x, self.layout.guards[si].y);
+                            if dist > 3.0 {
+                                move_staff_avoiding_obstacles(&self.nav_grid, &mut gpos, sp, 3.1, dt);
+                            }
+                            medic_carry_move.push((p_idx, Vec2::new(gpos.x + 0.45, gpos.y)));
+                        } else {
+                            // No Static Medics placed on the map -> treat patient in place as fallback
+                            medic_treated.push((gi, p_idx));
+                        }
+                        self.guard_positions[gi] = gpos;
+                        continue;
+                    }
+                }
+
+                // Case B: Not carrying a patient -> search for unclaimed injured attendee strictly within proximity!
+                // Patrol Medics ONLY pick up injured within their control radius (g.radius).
+                // Alarm Medics ALSO only pick up injured within g.radius (or inside an active alarm/incident).
+                let search_r = g.radius.max(3.0);
                 let search_r_sq = search_r * search_r;
                 let mut nearest_injured: Option<(usize, f32)> = None;
                 for (idx, a) in self.agents.iter().enumerate() {
-                    if a.exited || a.state != AgentState::Injured {
+                    if a.exited || a.state != AgentState::Injured || claimed_tickets.contains(&a.queue_slot) {
                         continue;
                     }
                     let d_sq = (a.pos.x - gpos.x).powi(2) + (a.pos.y - gpos.y).powi(2);
-                    if d_sq <= search_r_sq
+                    let in_proximity = d_sq <= search_r_sq;
+                    let at_active_alarm = g.role == GuardRole::MedicAlarm
+                        && self.incidents.iter().any(|inc| {
+                            let ir = (inc.radius + 4.0).max(8.0);
+                            (a.pos.x - inc.pos.x).powi(2) + (a.pos.y - inc.pos.y).powi(2) <= ir * ir
+                        });
+                    if (in_proximity || at_active_alarm)
                         && nearest_injured.map(|(_, best)| d_sq < best).unwrap_or(true)
                     {
                         nearest_injured = Some((idx, d_sq));
@@ -1489,20 +1659,36 @@ impl SimEngine {
                 if let Some((inj_idx, d_sq)) = nearest_injured {
                     let target = self.agents[inj_idx].pos;
                     let dist = d_sq.sqrt();
-                    if dist <= 2.4 {
-                        // Medic has reached the injured person — treat & stabilize them!
-                        medic_treated.push(inj_idx);
+                    if dist <= 2.3 {
+                        let ticket = self.agents[inj_idx].queue_slot;
+                        claimed_tickets.insert(ticket);
+                        medic_pickups.push((gi, ticket));
                     } else if g.mobile {
-                        let medic_speed = 3.6;
-                        let step = (medic_speed * dt).min(dist);
-                        gpos.x += ((target.x - gpos.x) / dist) * step;
-                        gpos.y += ((target.y - gpos.y) / dist) * step;
-                        self.nav_grid.resolve_obstacles(&mut gpos, AGENT_RADIUS * 1.1);
+                        let speed = if g.role == GuardRole::MedicAlarm { 3.8 } else { 3.4 };
+                        move_staff_avoiding_obstacles(&self.nav_grid, &mut gpos, target, speed, dt);
                     }
                     self.guard_positions[gi] = gpos;
                     continue;
                 }
-                // No injured person nearby -> fall through to custom patrol route or calm orbit
+
+                // Alarm Medic with no injured: respond to active problematic-people alarms/incidents!
+                if g.role == GuardRole::MedicAlarm && g.mobile && !self.incidents.is_empty() {
+                    let mut best_inc: Option<(Vec2, f32)> = None;
+                    for inc in &self.incidents {
+                        let d = (inc.pos.x - gpos.x).hypot(inc.pos.y - gpos.y);
+                        if best_inc.map(|(_, bd)| d < bd).unwrap_or(true) {
+                            best_inc = Some((inc.pos, d));
+                        }
+                    }
+                    if let Some((ipos, d)) = best_inc {
+                        if d > 3.0 {
+                            move_staff_avoiding_obstacles(&self.nav_grid, &mut gpos, ipos, 3.6, dt);
+                        }
+                        self.guard_positions[gi] = gpos;
+                        continue;
+                    }
+                }
+                // Otherwise fall through to custom patrol route or calm home orbit
             }
 
             // Static guards stay locked at their assigned post
@@ -1556,13 +1742,40 @@ impl SimEngine {
                     self.guard_route_indices[gi] = wp_idx;
                     self.guard_route_forward[gi] = forward;
                 } else {
-                    let step = (guard_speed * dt).min(dist);
-                    gpos.x += (to_x / dist) * step;
-                    gpos.y += (to_y / dist) * step;
+                    move_staff_avoiding_obstacles(&self.nav_grid, &mut gpos, target, guard_speed, dt);
                 }
                 self.guard_positions[gi] = gpos;
                 continue;
             }
+
+            // Alarm Medics with no custom patrol route roam randomly across the festival grounds
+            if g.role == GuardRole::MedicAlarm {
+                let target = match self.guard_wander_targets[gi] {
+                    Some(t) if (t.x - gpos.x).hypot(t.y - gpos.y) > 1.8 => t,
+                    _ => {
+                        let mut next_t = Vec2::new(g.x, g.y);
+                        let min_x = self.nav_grid.origin_x + 2.0;
+                        let max_x = (self.nav_grid.origin_x + self.nav_grid.world_w - 2.0).max(min_x + 1.0);
+                        let min_y = self.nav_grid.origin_y + 2.0;
+                        let max_y = (self.nav_grid.origin_y + self.nav_grid.world_h - 2.0).max(min_y + 1.0);
+                        for _ in 0..24 {
+                            let rx = self.rng.gen_range(min_x..=max_x);
+                            let ry = self.rng.gen_range(min_y..=max_y);
+                            let (c, r) = self.nav_grid.world_to_cell(rx, ry);
+                            if !self.nav_grid.is_blocked(c, r) {
+                                next_t = Vec2::new(rx, ry);
+                                break;
+                            }
+                        }
+                        self.guard_wander_targets[gi] = Some(next_t);
+                        next_t
+                    }
+                };
+                move_staff_avoiding_obstacles(&self.nav_grid, &mut gpos, target, 2.7, dt);
+                self.guard_positions[gi] = gpos;
+                continue;
+            }
+
             let patrol_r = (g.radius * 2.2).max(16.0);
             let patrol_r_sq = patrol_r * patrol_r;
 
@@ -1605,26 +1818,35 @@ impl SimEngine {
             let to_y = target.y - gpos.y;
             let dist = (to_x * to_x + to_y * to_y).sqrt();
             if dist > 0.25 {
-                let guard_speed = 2.4;
-                let step = (guard_speed * dt).min(dist);
-                gpos.x += (to_x / dist) * step;
-                gpos.y += (to_y / dist) * step;
-                self.nav_grid.resolve_obstacles(&mut gpos, AGENT_RADIUS * 1.2);
+                move_staff_avoiding_obstacles(&self.nav_grid, &mut gpos, target, 2.4, dt);
             }
             self.guard_positions[gi] = gpos;
         }
 
-        // Apply Medic treatment to reached injured attendees (stabilizes Injured -> CalmingDown!)
-        for inj_idx in medic_treated {
+        // Apply deferred medic pickups, patient transport, handoffs to Static Medics, and treatment
+        for (gi, ticket) in medic_pickups {
+            self.medic_carrying_ticket[gi] = Some(ticket);
+        }
+        for (from_gi, to_static_gi, ticket) in medic_handoffs {
+            self.medic_carrying_ticket[from_gi] = None;
+            self.medic_carrying_ticket[to_static_gi] = Some(ticket);
+        }
+        for (p_idx, new_pos) in medic_carry_move {
+            if !self.agents[p_idx].exited && self.agents[p_idx].state == AgentState::Injured {
+                self.agents[p_idx].pos = new_pos;
+            }
+        }
+        for (gi, inj_idx) in medic_treated {
             if self.agents[inj_idx].exited || self.agents[inj_idx].state != AgentState::Injured {
                 continue;
             }
-            self.agents[inj_idx].crush_stress = (self.agents[inj_idx].crush_stress - 0.45 * dt).max(0.0);
-            if self.agents[inj_idx].crush_stress <= 0.30 {
+            self.agents[inj_idx].crush_stress = (self.agents[inj_idx].crush_stress - 0.36 * dt).max(0.0);
+            if self.agents[inj_idx].crush_stress <= 0.25 {
                 let calm_spot = self.pick_explore_target();
                 self.agents[inj_idx].state = AgentState::CalmingDown;
                 self.agents[inj_idx].goal = AgentGoal::Explore(calm_spot);
-                self.agents[inj_idx].enjoyment = self.agents[inj_idx].enjoyment.max(0.35);
+                self.agents[inj_idx].enjoyment = self.agents[inj_idx].enjoyment.max(0.45);
+                self.medic_carrying_ticket[gi] = None;
                 self.treated_count += 1;
             }
         }
@@ -1633,12 +1855,12 @@ impl SimEngine {
         // in an orderly, safe metered queue (protected from crush stress & injuries).
         let mut guard_safe_queued: Vec<bool> = vec![false; self.agents.len()];
         for (gi, g) in self.layout.guards.iter().enumerate() {
-            if g.role == GuardRole::Medic {
+            if g.role.is_medic() {
                 continue;
             }
             let gpos = self.guard_positions[gi];
             let r_sq = g.radius * g.radius;
-            let cap = g.queue_capacity.clamp(10, 20);
+            let cap = g.queue_capacity.clamp(1, 30);
             let mut in_range: Vec<(f32, usize)> = Vec::new();
             for (idx, a) in self.agents.iter().enumerate() {
                 if a.exited || a.state == AgentState::Injured {
@@ -1868,6 +2090,7 @@ impl SimEngine {
         let mut newly_injured = Vec::new();
         let mut new_stage_goals = Vec::new();
         let mut bored_stage_agents: Vec<(usize, usize)> = Vec::new();
+        let mut bored_ad_agents: Vec<(usize, usize)> = Vec::new();
         let mut early_leave_agents: Vec<usize> = Vec::new();
         let mut peace_retreat_agents: Vec<usize> = Vec::new();
         let mut ad_diversions: Vec<(usize, usize, bool, bool)> = Vec::new();
@@ -1957,9 +2180,21 @@ impl SimEngine {
                 let drain = excess * (0.006 + a.peace_index * 0.015) * dt;
                 a.enjoyment = (a.enjoyment - drain).max(0.0);
             } else if matches!(a.goal, AgentGoal::Stage(_) | AgentGoal::AdSpot(_)) {
-                // Enjoying a show or chill booth within their comfort zone boosts enjoyment
-                let boost = if matches!(a.goal, AgentGoal::AdSpot(_)) { 0.035 } else { 0.022 };
+                // Enjoying a show, advertised booth, or fun activity within their comfort zone boosts enjoyment
+                let (boost, stress_relief) = match a.goal {
+                    AgentGoal::AdSpot(ad_idx) => match self.layout.ad_spots.get(ad_idx).map(|s| s.kind) {
+                        Some(AdSpotKind::Ferris) => (0.075, 0.08),
+                        Some(AdSpotKind::Arcade) => (0.065, 0.05),
+                        Some(AdSpotKind::Food) => (0.055, 0.14),
+                        Some(AdSpotKind::Chill) => (0.060, 0.22),
+                        _ => (0.032, 0.04),
+                    },
+                    _ => (0.022, 0.0),
+                };
                 a.enjoyment = (a.enjoyment + boost * dt).min(1.0);
+                if stress_relief > 0.0 {
+                    a.crush_stress = (a.crush_stress - stress_relief * dt).max(0.0);
+                }
             } else {
                 a.enjoyment = (a.enjoyment + 0.010 * dt).min(1.0);
             }
@@ -2010,7 +2245,7 @@ impl SimEngine {
             {
                 let congestion_boost = if local_density > 2.5 { 1.45 } else { 1.0 };
                 for (ad_idx, ad) in self.layout.ad_spots.iter().enumerate() {
-                    if !ad.active || ad.pull_strength <= 0.01 {
+                    if !ad.active || ad.pull_strength <= 0.01 || a.last_bored_ad == Some(ad_idx) {
                         continue;
                     }
                     let dx = a.pos.x - ad.x;
@@ -2023,9 +2258,16 @@ impl SimEngine {
                             FestivalScenario::PanicStampede => 0.15,
                             _ => 1.0,
                         };
-                        // Per-second diversion probability scaled by pull_strength * personality * scenario
+                        // Fun activities (Ferris Wheel, Arcade, Food, Chill) appeal broadly even to difficult attendees;
+                        // pure Advertised Spots depend strongly on ad_receptiveness!
+                        let receptiveness = match ad.kind {
+                            AdSpotKind::Ad => a.ad_receptiveness,
+                            AdSpotKind::Chill => (a.ad_receptiveness * 0.5 + a.peace_index * 0.6).clamp(0.25, 1.0),
+                            _ => a.ad_receptiveness.max(0.45),
+                        };
+                        // Per-second diversion probability scaled by pull_strength * receptiveness * scenario
                         let prob = (ad.pull_strength
-                            * a.ad_receptiveness
+                            * receptiveness
                             * congestion_boost
                             * scenario_ad_mult
                             * 1.4
@@ -2163,16 +2405,40 @@ impl SimEngine {
                             let depth_jitter = ((h2 % 100) as f32) / 100.0;
                             let pref_depth = 2.0 + a.peace_index * 11.5 + depth_jitter * 5.5;
 
-                            let target_x = (scx + pref_ang.cos() * (half_w + pref_depth))
+                            let mut target_x = (scx + pref_ang.cos() * (half_w + pref_depth))
                                 .clamp(self.nav_grid.origin_x + 1.5, self.nav_grid.origin_x + self.nav_grid.world_w - 1.5);
-                            let target_y = (scy + pref_ang.sin() * (half_h + pref_depth))
+                            let mut target_y = (scy + pref_ang.sin() * (half_h + pref_depth))
                                 .clamp(self.nav_grid.origin_y + 1.5, self.nav_grid.origin_y + self.nav_grid.world_h - 1.5);
+                            let tc = ((target_x - self.nav_grid.origin_x) / self.nav_grid.cell_size)
+                                .floor()
+                                .clamp(0.0, (self.nav_grid.cols - 1) as f32) as usize;
+                            let tr = ((target_y - self.nav_grid.origin_y) / self.nav_grid.cell_size)
+                                .floor()
+                                .clamp(0.0, (self.nav_grid.rows - 1) as f32) as usize;
+                            if self.nav_grid.is_blocked(tc, tr) {
+                                // If outer viewing spot is blocked by a fence/border, pull closer to stage perimeter
+                                target_x = (scx + pref_ang.cos() * (half_w + 3.5))
+                                    .clamp(self.nav_grid.origin_x + 1.5, self.nav_grid.origin_x + self.nav_grid.world_w - 1.5);
+                                target_y = (scy + pref_ang.sin() * (half_h + 3.5))
+                                    .clamp(self.nav_grid.origin_y + 1.5, self.nav_grid.origin_y + self.nav_grid.world_h - 1.5);
+                            }
                             let to_tx = target_x - a.pos.x;
                             let to_ty = target_y - a.pos.y;
                             let to_target_dist = (to_tx * to_tx + to_ty * to_ty).sqrt();
 
                             let stage_outer_r = half_w.max(half_h) + pref_depth + 6.0;
-                            if rlen < stage_outer_r && dist < pref_depth + 10.0 {
+                            // Attendees watching a stage gradually get bored of it over time (even if packed slightly outside their exact spot)
+                            if !self.evacuating && rlen < stage_outer_r {
+                                let bore_rate = if scenario == FestivalScenario::HeadlinerRush { 0.35 } else { 1.0 };
+                                a.interest_timer -= dt * bore_rate;
+                                if a.interest_timer <= 0.0 {
+                                    bored_stage_agents.push((i, idx));
+                                }
+                            }
+                            let target_vec = Vec2::new(target_x, target_y);
+                            let grid = if a.is_vip { &self.vip_nav_grid } else { &self.nav_grid };
+                            let clear_to_spot = has_line_of_sight(grid, a.pos, target_vec);
+                            if a.stuck_timer < 0.8 && rlen < stage_outer_r && dist < pref_depth + 10.0 {
                                 let cur_ang = ry.atan2(rx);
                                 let mut ang_diff = (pref_ang - cur_ang) % std::f32::consts::TAU;
                                 if ang_diff > std::f32::consts::PI {
@@ -2181,32 +2447,47 @@ impl SimEngine {
                                     ang_diff += std::f32::consts::TAU;
                                 }
 
-                                if ang_diff.abs() > 0.65 {
-                                    // Orbit cleanly around the stage to reach the other side (never hugging the wall!)
-                                    let tx = -ry / rlen;
-                                    let ty = rx / rlen;
-                                    let sign = if ang_diff >= 0.0 { 1.0 } else { -1.0 };
-                                    let desired_r = (half_w * half_w + half_h * half_h).sqrt() + pref_depth * 0.65;
-                                    let radial_bias = ((desired_r - rlen) * 0.12).clamp(-0.35, 0.45);
-                                    speed_caps[i] = speed_caps[i].min(1.75);
-                                    Vec2::new(
-                                        tx * sign + (rx / rlen) * radial_bias,
-                                        ty * sign + (ry / rlen) * radial_bias,
-                                    )
-                                    .normalized()
-                                } else if to_target_dist > 2.2 {
-                                    // Walk smoothly to their personal 360° spot in the audience field
-                                    speed_caps[i] = speed_caps[i].min(1.55);
-                                    Vec2::new(to_tx / to_target_dist, to_ty / to_target_dist)
-                                } else {
-                                    // Settled in the audience around the stage — gradually gets bored and moves on!
-                                    a.interest_timer -= dt;
-                                    if a.interest_timer <= 0.0
-                                        && !self.evacuating
-                                        && scenario != FestivalScenario::HeadlinerRush
-                                    {
-                                        bored_stage_agents.push((i, idx));
+                                if ang_diff.abs() > 0.65 && !clear_to_spot {
+                                    // Shortest collision-free path around the stage / fences to reach the viewing spot
+                                    a.nav_repath_timer = (a.nav_repath_timer - dt).max(0.0);
+                                    let need_repath = a.nav_repath_timer <= 0.0
+                                        || a.nav_waypoint
+                                            .map(|wp| (wp.x - a.pos.x).hypot(wp.y - a.pos.y) < 1.35)
+                                            .unwrap_or(true);
+                                    if need_repath {
+                                        a.nav_waypoint = shortest_path_waypoint(grid, a.pos, target_vec, 1500);
+                                        a.nav_repath_timer = 0.75;
                                     }
+                                    speed_caps[i] = speed_caps[i].min(1.75);
+                                    if let Some(wp) = a.nav_waypoint {
+                                        Vec2::new(wp.x - a.pos.x, wp.y - a.pos.y).normalized()
+                                    } else {
+                                        ff.sample_dir(a.pos.x, a.pos.y)
+                                    }
+                                } else if to_target_dist > 2.2 {
+                                    // Walk smoothly to their personal 360° spot (using shortest collision-free path if blocked)
+                                    speed_caps[i] = speed_caps[i].min(1.55);
+                                    if clear_to_spot {
+                                        a.nav_waypoint = None;
+                                        Vec2::new(to_tx / to_target_dist, to_ty / to_target_dist)
+                                    } else {
+                                        a.nav_repath_timer = (a.nav_repath_timer - dt).max(0.0);
+                                        let need_repath = a.nav_repath_timer <= 0.0
+                                            || a.nav_waypoint
+                                                .map(|wp| (wp.x - a.pos.x).hypot(wp.y - a.pos.y) < 1.35)
+                                                .unwrap_or(true);
+                                        if need_repath {
+                                            a.nav_waypoint = shortest_path_waypoint(grid, a.pos, target_vec, 1500);
+                                            a.nav_repath_timer = 0.75;
+                                        }
+                                        if let Some(wp) = a.nav_waypoint {
+                                            Vec2::new(wp.x - a.pos.x, wp.y - a.pos.y).normalized()
+                                        } else {
+                                            ff.sample_dir(a.pos.x, a.pos.y)
+                                        }
+                                    }
+                                } else {
+                                    // Settled in the audience around the stage
                                     Vec2::new(0.0, 0.0)
                                 }
                             } else {
@@ -2260,17 +2541,36 @@ impl SimEngine {
                             let dx = slot_x - a.pos.x;
                             let dy = slot_y - a.pos.y;
                             let dist = (dx * dx + dy * dy).sqrt();
+                            let dist_to_center = (ad.x - a.pos.x).hypot(ad.y - a.pos.y);
+
+                            // People ALWAYS get bored after a while at any Advertised Spot or Fun Activity!
+                            // Count down dwell_timer steadily inside the zone (and slowly if stuck waiting just outside).
+                            let in_zone = dist < 3.0 || dist_to_center <= ad.radius.max(4.5);
+                            let rate = if in_zone {
+                                if dist < 2.2 && row == 0 {
+                                    1.0
+                                } else if dist < 2.2 {
+                                    0.8
+                                } else {
+                                    0.65
+                                }
+                            } else if dist_to_center <= ad.radius + 10.0 {
+                                0.3
+                            } else {
+                                0.0
+                            };
+                            if rate > 0.0 {
+                                a.dwell_timer -= dt * rate;
+                                if a.dwell_timer <= 0.0 {
+                                    a.ad_cooldown = if ad.kind == AdSpotKind::Ad { 42.0 } else { 30.0 };
+                                    a.last_bored_ad = Some(idx);
+                                    bored_ad_agents.push((i, idx));
+                                }
+                            }
 
                             if dist < 2.2 {
                                 if row > 0 {
                                     is_queuing_now = true;
-                                }
-                                // Front-row attendees get served faster; back rows wait in line
-                                let service_rate = if row == 0 { 1.0 } else { 0.45 };
-                                a.dwell_timer -= dt * service_rate;
-                                if a.dwell_timer <= 0.0 {
-                                    a.ad_cooldown = 18.0;
-                                    new_stage_goals.push(i);
                                 }
                                 if dist < 0.45 {
                                     Vec2::new(0.0, 0.0)
@@ -2316,35 +2616,55 @@ impl SimEngine {
                             a.dwell_timer = 0.0;
                         }
                         speed_caps[i] = speed_caps[i].min(1.35 + a.personality * 0.45);
-                        let mut dir = Vec2::new(dx / dist, dy / dist);
-                        // Smart obstacle & crowd avoidance while exploring: steer smoothly around stages, fences & crowds
                         let grid = if a.is_vip { &self.vip_nav_grid } else { &self.nav_grid };
-                        let ahead_x = a.pos.x + dir.x * 2.0;
-                        let ahead_y = a.pos.y + dir.y * 2.0;
-                        let ac = ((ahead_x - grid.origin_x) / grid.cell_size).floor().clamp(0.0, (grid.cols - 1) as f32) as usize;
-                        let ar = ((ahead_y - grid.origin_y) / grid.cell_size).floor().clamp(0.0, (grid.rows - 1) as f32) as usize;
-                        let ahead_blocked = grid.is_blocked(ac, ar);
-                        let ahead_d = self.density.density_at(a.pos.x + dir.x * 3.0, a.pos.y + dir.y * 3.0);
-                        if ahead_blocked || ahead_d > 1.3 {
-                            let ca = 0.5f32; // cos(60 deg)
-                            let sa = 0.8660f32; // sin(60 deg)
-                            let lx = dir.x * ca - dir.y * sa;
-                            let ly = dir.x * sa + dir.y * ca;
-                            let rx = dir.x * ca + dir.y * sa;
-                            let ry = -dir.x * sa + dir.y * ca;
-                            let lc = ((a.pos.x + lx * 2.0 - grid.origin_x) / grid.cell_size).floor().clamp(0.0, (grid.cols - 1) as f32) as usize;
-                            let lr = ((a.pos.y + ly * 2.0 - grid.origin_y) / grid.cell_size).floor().clamp(0.0, (grid.rows - 1) as f32) as usize;
-                            let rc = ((a.pos.x + rx * 2.0 - grid.origin_x) / grid.cell_size).floor().clamp(0.0, (grid.cols - 1) as f32) as usize;
-                            let rr = ((a.pos.y + ry * 2.0 - grid.origin_y) / grid.cell_size).floor().clamp(0.0, (grid.rows - 1) as f32) as usize;
-                            let l_score = if grid.is_blocked(lc, lr) { 99.0 } else { self.density.density_at(a.pos.x + lx * 3.0, a.pos.y + ly * 3.0) };
-                            let r_score = if grid.is_blocked(rc, rr) { 99.0 } else { self.density.density_at(a.pos.x + rx * 3.0, a.pos.y + ry * 3.0) };
-                            if l_score < r_score && l_score < 50.0 {
-                                dir = Vec2::new(lx, ly);
-                            } else if r_score < 50.0 {
-                                dir = Vec2::new(rx, ry);
+                        a.nav_repath_timer = (a.nav_repath_timer - dt).max(0.0);
+                        let steer_pt = if has_line_of_sight(grid, a.pos, target) {
+                            a.nav_waypoint = None;
+                            Some(target)
+                        } else {
+                            let need_repath = a.nav_repath_timer <= 0.0
+                                || a.nav_waypoint
+                                    .map(|wp| {
+                                        (wp.x - a.pos.x).hypot(wp.y - a.pos.y) < 1.35
+                                            || !has_line_of_sight(grid, a.pos, wp)
+                                    })
+                                    .unwrap_or(true);
+                            if need_repath {
+                                a.nav_waypoint = shortest_path_waypoint(grid, a.pos, target, 1500);
+                                a.nav_repath_timer = 0.85;
                             }
+                            a.nav_waypoint
+                        };
+                        if let Some(wp) = steer_pt {
+                            let mut dir = Vec2::new(wp.x - a.pos.x, wp.y - a.pos.y).normalized();
+                            // Gently steer around dense crowd pockets when path ahead is clear
+                            let ahead_d = self.density.density_at(a.pos.x + dir.x * 3.0, a.pos.y + dir.y * 3.0);
+                            if ahead_d > 1.5 {
+                                let ca = 0.5f32; // cos(60 deg)
+                                let sa = 0.8660f32; // sin(60 deg)
+                                let lx = dir.x * ca - dir.y * sa;
+                                let ly = dir.x * sa + dir.y * ca;
+                                let rx = dir.x * ca + dir.y * sa;
+                                let ry = -dir.x * sa + dir.y * ca;
+                                let lc = ((a.pos.x + lx * 2.0 - grid.origin_x) / grid.cell_size).floor().clamp(0.0, (grid.cols - 1) as f32) as usize;
+                                let lr = ((a.pos.y + ly * 2.0 - grid.origin_y) / grid.cell_size).floor().clamp(0.0, (grid.rows - 1) as f32) as usize;
+                                let rc = ((a.pos.x + rx * 2.0 - grid.origin_x) / grid.cell_size).floor().clamp(0.0, (grid.cols - 1) as f32) as usize;
+                                let rr = ((a.pos.y + ry * 2.0 - grid.origin_y) / grid.cell_size).floor().clamp(0.0, (grid.rows - 1) as f32) as usize;
+                                let l_score = if grid.is_blocked(lc, lr) { 99.0 } else { self.density.density_at(a.pos.x + lx * 3.0, a.pos.y + ly * 3.0) };
+                                let r_score = if grid.is_blocked(rc, rr) { 99.0 } else { self.density.density_at(a.pos.x + rx * 3.0, a.pos.y + ry * 3.0) };
+                                if l_score < r_score && l_score < 50.0 {
+                                    dir = Vec2::new(lx, ly);
+                                } else if r_score < 50.0 {
+                                    dir = Vec2::new(rx, ry);
+                                }
+                            }
+                            dir
+                        } else {
+                            // Exploration point is unreachable behind a closed barrier -> pick a new reachable goal
+                            a.nav_waypoint = None;
+                            new_stage_goals.push(i);
+                            Vec2::new(0.0, 0.0)
                         }
-                        dir
                     }
                 }
                 AgentGoal::Exit => {
@@ -2436,7 +2756,7 @@ impl SimEngine {
                 let dy = a.pos.y - gpos.y;
                 let dist_sq = dx * dx + dy * dy;
                 if dist_sq <= g.radius * g.radius {
-                    if g.role == GuardRole::Medic {
+                    if g.role.is_medic() {
                         near_medic = true;
                         continue;
                     }
@@ -2482,9 +2802,10 @@ impl SimEngine {
             }
 
             // Organic imperfect steering: rotate desired_dir by a smooth wander + personal heading bias
-            // so NPCs weave naturally instead of marching on exact mathematical shortest-path rails!
+            // (suppressed when stuck so flow-field / unstick recovery steers cleanly!)
             if !self.evacuating
                 && !in_orderly_queue
+                && a.stuck_timer < 0.8
                 && matches!(a.goal, AgentGoal::Stage(_) | AgentGoal::Explore(_))
                 && desired_dir.length() > 0.15
             {
@@ -2497,6 +2818,50 @@ impl SimEngine {
                     desired_dir.x * ca - desired_dir.y * sa,
                     desired_dir.x * sa + desired_dir.y * ca,
                 );
+            }
+
+            // Anti-stuck detector & unstick sidestep: if an actively walking agent stalls against a blocked
+            // corner/wall, smoothly sidestep toward an unblocked direction or pick a fresh exploration spot!
+            if !in_orderly_queue && desired_dir.length() > 0.25 && a.vel.length() < 0.18 {
+                let grid = if a.is_vip { &self.vip_nav_grid } else { &self.nav_grid };
+                let ahead_c = ((a.pos.x + desired_dir.x * 1.3 - grid.origin_x) / grid.cell_size).floor() as isize;
+                let ahead_r = ((a.pos.y + desired_dir.y * 1.3 - grid.origin_y) / grid.cell_size).floor() as isize;
+                let blocked_ahead = ahead_c < 0
+                    || ahead_r < 0
+                    || (ahead_c as usize) >= grid.cols
+                    || (ahead_r as usize) >= grid.rows
+                    || grid.is_blocked(ahead_c as usize, ahead_r as usize);
+                if blocked_ahead {
+                    a.stuck_timer += dt;
+                    if a.stuck_timer > 1.25 {
+                        let sign = if (a.queue_slot + (self.tick as u32 / 45)) % 2 == 0 { 1.0 } else { -1.0 };
+                        const ANGLES: [f32; 4] = [1.05, -1.05, 1.95, -1.95];
+                        for &ang in &ANGLES {
+                            let a_rad = ang * sign;
+                            let ca = a_rad.cos();
+                            let sa = a_rad.sin();
+                            let sx = desired_dir.x * ca - desired_dir.y * sa;
+                            let sy = desired_dir.x * sa + desired_dir.y * ca;
+                            let nc = ((a.pos.x + sx * 1.4 - grid.origin_x) / grid.cell_size).floor() as isize;
+                            let nr = ((a.pos.y + sy * 1.4 - grid.origin_y) / grid.cell_size).floor() as isize;
+                            if nc >= 0
+                                && nr >= 0
+                                && (nc as usize) < grid.cols
+                                && (nr as usize) < grid.rows
+                                && !grid.is_blocked(nc as usize, nr as usize)
+                            {
+                                desired_dir = Vec2::new(sx, sy);
+                                break;
+                            }
+                        }
+                    }
+                    if a.stuck_timer > 2.8 && matches!(a.goal, AgentGoal::Explore(_)) {
+                        a.stuck_timer = 0.0;
+                        new_stage_goals.push(i);
+                    }
+                }
+            } else if a.vel.length() >= 0.25 || desired_dir.length() <= 0.1 {
+                a.stuck_timer = (a.stuck_timer - dt * 2.0).max(0.0);
             }
 
             // Intermediate "Calming Down" stage (between normal and injured):
@@ -2727,28 +3092,70 @@ impl SimEngine {
                 .ad_spots
                 .iter()
                 .enumerate()
-                .filter(|(_, a)| a.active)
+                .filter(|&(i, a)| a.active && self.agents[idx].last_bored_ad != Some(i))
                 .map(|(i, _)| i)
                 .collect();
 
             let u: f32 = self.rng.gen();
             let ad_chance = 0.55 + 0.35 * self.agents[idx].ad_receptiveness;
-            if !other_stages.is_empty() && u < 0.55 {
+            if !other_stages.is_empty() && u < 0.50 {
                 let pick = other_stages[self.rng.gen_range(0..other_stages.len())];
                 self.agents[idx].goal = AgentGoal::Stage(pick);
                 self.agents[idx].state = AgentState::Walking;
-            } else if !active_ads.is_empty() && u < ad_chance && self.rng.gen::<f32>() < self.agents[idx].ad_receptiveness {
+            } else if !active_ads.is_empty() && u < ad_chance {
                 let ad_idx = active_ads[self.rng.gen_range(0..active_ads.len())];
-                let dwell = self.layout.ad_spots[ad_idx].dwell_seconds.max(4.0);
+                let is_fun = self.layout.ad_spots[ad_idx].kind != AdSpotKind::Ad;
+                if is_fun || self.rng.gen::<f32>() < self.agents[idx].ad_receptiveness {
+                    let dwell = self.layout.ad_spots[ad_idx].dwell_seconds.max(3.0);
+                    let ticket = self.next_queue_ticket;
+                    self.next_queue_ticket = self.next_queue_ticket.wrapping_add(1);
+                    self.agents[idx].goal = AgentGoal::AdSpot(ad_idx);
+                    self.agents[idx].queue_slot = ticket;
+                    self.agents[idx].dwell_timer = dwell * self.rng.gen_range(0.75..=1.25);
+                    self.agents[idx].state = AgentState::AtAdSpot;
+                } else {
+                    let target = self.pick_explore_target();
+                    self.agents[idx].goal = AgentGoal::Explore(target);
+                    self.agents[idx].dwell_timer = 0.0;
+                    self.agents[idx].state = AgentState::Walking;
+                }
+            } else {
+                let target = self.pick_explore_target();
+                self.agents[idx].goal = AgentGoal::Explore(target);
+                self.agents[idx].dwell_timer = 0.0;
+                self.agents[idx].state = AgentState::Walking;
+            }
+        }
+
+        // Reassign agents that got bored at an Advertised Spot or Fun Activity to a Stage,
+        // another Fun Activity / AdSpot, or Exploration (never immediately back to the same one!)
+        for (idx, prev_ad) in bored_ad_agents {
+            if self.agents[idx].state == AgentState::Injured || self.agents[idx].exited {
+                continue;
+            }
+            let is_vip = self.agents[idx].is_vip;
+            self.agents[idx].interest_timer = self.rng.gen_range(22.0..=55.0);
+            let other_ads: Vec<usize> = self
+                .layout
+                .ad_spots
+                .iter()
+                .enumerate()
+                .filter(|&(i, a)| i != prev_ad && a.active && a.kind != AdSpotKind::Ad)
+                .map(|(i, _)| i)
+                .collect();
+            let u: f32 = self.rng.gen();
+            if !other_ads.is_empty() && u < 0.25 {
+                let next_ad = other_ads[self.rng.gen_range(0..other_ads.len())];
+                let dwell = self.layout.ad_spots[next_ad].dwell_seconds.max(3.0);
                 let ticket = self.next_queue_ticket;
                 self.next_queue_ticket = self.next_queue_ticket.wrapping_add(1);
-                self.agents[idx].goal = AgentGoal::AdSpot(ad_idx);
+                self.agents[idx].goal = AgentGoal::AdSpot(next_ad);
                 self.agents[idx].queue_slot = ticket;
                 self.agents[idx].dwell_timer = dwell * self.rng.gen_range(0.75..=1.25);
                 self.agents[idx].state = AgentState::AtAdSpot;
             } else {
-                let target = self.pick_explore_target();
-                self.agents[idx].goal = AgentGoal::Explore(target);
+                let goal = self.pick_next_goal(is_vip);
+                self.agents[idx].goal = goal;
                 self.agents[idx].dwell_timer = 0.0;
                 self.agents[idx].state = AgentState::Walking;
             }

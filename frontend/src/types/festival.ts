@@ -37,7 +37,7 @@ export interface Fence {
 
 export type GuardMode = 'throttle' | 'redirect';
 
-export type GuardRole = 'security' | 'medic';
+export type GuardRole = 'security' | 'medic' | 'medic_alarm' | 'medic_patrol' | 'medic_static';
 
 export interface Guard {
   id: string;
@@ -53,9 +53,12 @@ export interface Guard {
   role?: GuardRole;
 }
 
+export type AdSpotKind = 'ad' | 'ferris' | 'arcade' | 'food' | 'chill';
+
 export interface AdSpot {
   id: string;
   name: string;
+  kind?: AdSpotKind;
   x: number;
   y: number;
   radius: number;
@@ -103,6 +106,7 @@ export interface Road {
   name: string;
   points: Vec2[];
   width: number;
+  edge_widths?: number[];
 }
 
 export interface LandParcel {
@@ -215,7 +219,14 @@ export type EditorTool =
   | 'guard_throttle'
   | 'guard_redirect'
   | 'guard_medic'
+  | 'guard_medic_alarm'
+  | 'guard_medic_patrol'
+  | 'guard_medic_static'
   | 'ad_spot'
+  | 'fun_ferris'
+  | 'fun_arcade'
+  | 'fun_food'
+  | 'fun_chill'
   | 'gate_entrance'
   | 'gate_vip'
   | 'gate_exit'

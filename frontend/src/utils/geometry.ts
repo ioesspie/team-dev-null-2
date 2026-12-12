@@ -1,4 +1,4 @@
-import type { FestivalLayout, Gate, LandParcel, Vec2 } from '../types/festival';
+import type { FestivalLayout, Gate, LandParcel, Stage, StageShape, Vec2 } from '../types/festival';
 
 export function rotatePoint(x: number, y: number, cx: number, cy: number, angle: number): Vec2 {
   const cos = Math.cos(angle);
@@ -87,18 +87,107 @@ export function stagePolygon(
   h: number,
   rot: number,
   customPoints?: Vec2[],
+  shape?: StageShape,
+  cornerRadius?: number,
+  cornerRadii?: number[],
 ): Vec2[] {
   const cx = x + w / 2;
   const cy = y + h / 2;
+  const halfW = w / 2;
+  const halfH = h / 2;
+  const toWorld = (lx: number, ly: number) => rotatePoint(cx + lx, cy + ly, cx, cy, rot);
+
   if (customPoints && customPoints.length >= 3) {
-    return customPoints.map((p) => rotatePoint(cx + p.x, cy + p.y, cx, cy, rot));
+    return customPoints.map((p) => toWorld(p.x, p.y));
   }
-  return [
-    rotatePoint(x, y, cx, cy, rot),
-    rotatePoint(x + w, y, cx, cy, rot),
-    rotatePoint(x + w, y + h, cx, cy, rot),
-    rotatePoint(x, y + h, cx, cy, rot),
+
+  if (shape === 'octagon') {
+    const c = Math.min(w, h) * 0.28;
+    return [
+      toWorld(-halfW + c, halfH),
+      toWorld(halfW - c, halfH),
+      toWorld(halfW, halfH - c),
+      toWorld(halfW, -halfH + c),
+      toWorld(halfW - c, -halfH),
+      toWorld(-halfW + c, -halfH),
+      toWorld(-halfW, -halfH + c),
+      toWorld(-halfW, halfH - c),
+    ];
+  }
+
+  if (shape === 'arc') {
+    // Exact match for BlueprintCanvas traceStagePath Amphitheater Arch quadratic Bezier
+    const arch = Math.min(w * 0.45, h * 0.45);
+    const pts: Vec2[] = [toWorld(halfW, halfH), toWorld(-halfW + arch, halfH)];
+    const p0x = -halfW + arch;
+    const p0y = halfH;
+    const p1x = -halfW - arch * 0.55;
+    const p1y = 0;
+    const p2x = -halfW + arch;
+    const p2y = -halfH;
+    const segs = 12;
+    for (let i = 1; i <= segs; i++) {
+      const t = i / segs;
+      const mt = 1 - t;
+      const lx = mt * mt * p0x + 2 * mt * t * p1x + t * t * p2x;
+      const ly = mt * mt * p0y + 2 * mt * t * p1y + t * t * p2y;
+      pts.push(toWorld(lx, ly));
+    }
+    pts.push(toWorld(halfW, -halfH));
+    return pts;
+  }
+
+  const maxR = Math.min(halfW, halfH);
+  const baseR = Math.max(0, Math.min(cornerRadius ?? 0, maxR));
+  const radii = [
+    Math.max(0, Math.min(cornerRadii?.[0] ?? baseR, maxR)), // TL (-x, +y)
+    Math.max(0, Math.min(cornerRadii?.[1] ?? baseR, maxR)), // TR (+x, +y)
+    Math.max(0, Math.min(cornerRadii?.[2] ?? baseR, maxR)), // BR (+x, -y)
+    Math.max(0, Math.min(cornerRadii?.[3] ?? baseR, maxR)), // BL (-x, -y)
   ];
+
+  if (radii.some((r) => r > 0.25)) {
+    const pts: Vec2[] = [];
+    const arcSteps = 4;
+    const corners: { cx: number; cy: number; r: number; a0: number; a1: number }[] = [
+      { cx: -halfW + radii[0], cy: halfH - radii[0], r: radii[0], a0: Math.PI, a1: Math.PI / 2 },
+      { cx: halfW - radii[1], cy: halfH - radii[1], r: radii[1], a0: Math.PI / 2, a1: 0 },
+      { cx: halfW - radii[2], cy: -halfH + radii[2], r: radii[2], a0: 0, a1: -Math.PI / 2 },
+      { cx: -halfW + radii[3], cy: -halfH + radii[3], r: radii[3], a0: -Math.PI / 2, a1: -Math.PI },
+    ];
+    for (const corner of corners) {
+      if (corner.r <= 0.25) {
+        pts.push(toWorld(corner.cx, corner.cy));
+      } else {
+        for (let k = 0; k <= arcSteps; k++) {
+          const ang = corner.a0 + ((corner.a1 - corner.a0) * k) / arcSteps;
+          pts.push(toWorld(corner.cx + Math.cos(ang) * corner.r, corner.cy + Math.sin(ang) * corner.r));
+        }
+      }
+    }
+    return pts;
+  }
+
+  return [
+    toWorld(-halfW, halfH),
+    toWorld(halfW, halfH),
+    toWorld(halfW, -halfH),
+    toWorld(-halfW, -halfH),
+  ];
+}
+
+export function stageShapePolygon(s: Stage): Vec2[] {
+  return stagePolygon(
+    s.x,
+    s.y,
+    s.width,
+    s.height,
+    s.rotation ?? 0,
+    s.custom_points,
+    s.shape,
+    s.corner_radius,
+    s.corner_radii,
+  );
 }
 
 export function gateSegment(g: Pick<Gate, 'x' | 'y' | 'width' | 'rotation'>): [Vec2, Vec2] {
@@ -168,7 +257,7 @@ export function stageOverlapsObjects(
   // Stage vs Stage
   for (const s of layout.stages) {
     if (ignoreIds?.has(s.id)) continue;
-    const other = stagePolygon(s.x, s.y, s.width, s.height, s.rotation ?? 0, s.custom_points);
+    const other = stageShapePolygon(s);
     if (polygonsOverlap(poly, other)) return true;
   }
 
@@ -212,7 +301,7 @@ export function gateOverlapsObjects(
 
   for (const s of layout.stages) {
     if (ignoreIds?.has(s.id)) continue;
-    const poly = stagePolygon(s.x, s.y, s.width, s.height, s.rotation ?? 0, s.custom_points);
+    const poly = stageShapePolygon(s);
     if (segmentOverlapsPolygon(g1, g2, poly)) return true;
   }
   for (const g of layout.guards) {
@@ -240,7 +329,7 @@ export function pointOverlapsOtherObjects(
   const ignoreIds = toIgnoreSet(ignore);
   for (const s of layout.stages) {
     if (ignoreIds?.has(s.id)) continue;
-    const poly = stagePolygon(s.x, s.y, s.width, s.height, s.rotation ?? 0, s.custom_points);
+    const poly = stageShapePolygon(s);
     if (pointNearOrInPolygon(pt, poly, 0.8)) return true;
   }
   for (const g of layout.guards) {
@@ -278,6 +367,103 @@ export function stageFitsInLand(
   const cy = y + h / 2;
   const pts = [...stagePolygon(x, y, w, h, rot, customPoints), { x: cx, y: cy }];
   return lands.some((l) => pts.every((c) => pointInPolygon(c.x, c.y, l.points)));
+}
+
+/**
+ * Find the largest stage rectangle centered at `(cx, cy)` (up to `defaultW × defaultH`)
+ * that fits inside the land boundary without overlapping any existing objects.
+ * Automatically shrinks proportionally or along one axis when the default size would overlap.
+ */
+export function fitStageAtCenter(
+  cx: number,
+  cy: number,
+  defaultW: number,
+  defaultH: number,
+  layout: FestivalLayout,
+  minSize = 4,
+): { x: number; y: number; width: number; height: number; shrunk: boolean } | null {
+  const trySize = (w: number, h: number) => {
+    const rw = Math.round(w * 2) / 2;
+    const rh = Math.round(h * 2) / 2;
+    if (rw < minSize || rh < minSize) return null;
+    const sx = Math.round((cx - rw / 2) * 2) / 2;
+    const sy = Math.round((cy - rh / 2) * 2) / 2;
+    return stageFitsInLand(sx, sy, rw, rh, 0, layout)
+      ? { x: sx, y: sy, width: rw, height: rh }
+      : null;
+  };
+
+  // 1. Try full default size first
+  const full = trySize(defaultW, defaultH);
+  if (full) {
+    return { ...full, shrunk: false };
+  }
+
+  let best: { x: number; y: number; width: number; height: number } | null = null;
+  const consider = (cand: { x: number; y: number; width: number; height: number } | null) => {
+    if (!cand) return;
+    if (!best || cand.width * cand.height > best.width * best.height) {
+      best = cand;
+    }
+  };
+
+  // 2. Try proportional shrink (preserving aspect ratio)
+  const minScale = Math.max(minSize / defaultW, minSize / defaultH);
+  for (let s = 0.95; s >= minScale - 1e-4; s -= 0.05) {
+    const cand = trySize(Math.max(minSize, defaultW * s), Math.max(minSize, defaultH * s));
+    if (cand) {
+      consider(cand);
+      break; // Largest proportional fit found
+    }
+  }
+
+  // 3. Try shrinking width only (keeping defaultH)
+  for (let w = defaultW - 1; w >= minSize; w -= 0.5) {
+    const cand = trySize(w, defaultH);
+    if (cand) {
+      consider(cand);
+      break;
+    }
+  }
+
+  // 4. Try shrinking height only (keeping defaultW)
+  for (let h = defaultH - 1; h >= minSize; h -= 0.5) {
+    const cand = trySize(defaultW, h);
+    if (cand) {
+      consider(cand);
+      break;
+    }
+  }
+
+  // 5. Fallback: try minimum square if narrow pocket exists
+  if (!best) {
+    consider(trySize(minSize, minSize));
+  }
+
+  return best ? { ...(best as { x: number; y: number; width: number; height: number }), shrunk: true } : null;
+}
+
+/**
+ * Find the largest gate width centered at `(cx, cy)` (up to `defaultWidth`)
+ * that does not overlap any existing objects.
+ */
+export function fitGateAtPoint(
+  cx: number,
+  cy: number,
+  defaultWidth: number,
+  rotation: number,
+  layout: FestivalLayout,
+  minWidth = 2,
+): { width: number; shrunk: boolean } | null {
+  if (!gateOverlapsObjects({ x: cx, y: cy, width: defaultWidth, rotation }, layout)) {
+    return { width: defaultWidth, shrunk: false };
+  }
+  for (let w = defaultWidth - 0.5; w >= minWidth; w -= 0.5) {
+    if (!gateOverlapsObjects({ x: cx, y: cy, width: w, rotation }, layout)) {
+      return { width: w, shrunk: true };
+    }
+  }
+  return null;
 }
 
 export function layoutGroupValid(layout: FestivalLayout, movedIds: Set<string>): boolean {
@@ -323,7 +509,7 @@ export function layoutGroupValid(layout: FestivalLayout, movedIds: Set<string>):
       const b = f.points[i + 1];
       // Check against all stages
       for (const s of layout.stages) {
-        const poly = stagePolygon(s.x, s.y, s.width, s.height, s.rotation ?? 0, s.custom_points);
+        const poly = stageShapePolygon(s);
         if (segmentOverlapsPolygon(a, b, poly)) return false;
       }
       // Check against other fences
@@ -348,9 +534,7 @@ export function fenceEdgesOverlapObjects(
   layout: FestivalLayout,
   fenceIds?: Set<string>,
 ): boolean {
-  const stagePolys = layout.stages.map((s) =>
-    stagePolygon(s.x, s.y, s.width, s.height, s.rotation ?? 0, s.custom_points),
-  );
+  const stagePolys = layout.stages.map((s) => stageShapePolygon(s));
   const gateSegs = layout.gates.map((g) => gateSegment(g));
 
   for (const f of layout.fences) {

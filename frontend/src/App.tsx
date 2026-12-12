@@ -344,7 +344,13 @@ export default function App() {
           store.setActiveTool('guard_redirect');
           break;
         case 'm':
-          store.setActiveTool('guard_medic');
+          store.setActiveTool('guard_medic_alarm');
+          break;
+        case 'p':
+          store.setActiveTool('guard_medic_patrol');
+          break;
+        case 'u':
+          store.setActiveTool('guard_medic_static');
           break;
         case 'a':
           store.setActiveTool('ad_spot');

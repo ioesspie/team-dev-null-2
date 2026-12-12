@@ -1,4 +1,16 @@
-import { Plus, RotateCcw, RotateCw, Scissors, Trash2, X } from 'lucide-react';
+import {
+  Compass,
+  Cross,
+  HeartPulse,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  Scissors,
+  Shield,
+  Siren,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { simClient } from '../services/simClient';
 import { useFestivalStore } from '../store/useFestivalStore';
 import { CadSlider, CadStepper } from './CadControls';
@@ -32,6 +44,7 @@ export function InspectorPanel() {
     updateFenceMeta,
     deleteFenceEdge,
     updateRoad,
+    updateRoadEdgeWidth,
     updateGuard,
     updateAdSpot,
     updateGate,
@@ -323,7 +336,7 @@ export function InspectorPanel() {
                 <CadStepper
                   label="Width"
                   value={stage.width}
-                  min={4}
+                  min={2}
                   max={60}
                   unit="m"
                   onChange={(width) => updateStage(stage.id, { width })}
@@ -331,7 +344,7 @@ export function InspectorPanel() {
                 <CadStepper
                   label="Height"
                   value={stage.height}
-                  min={4}
+                  min={2}
                   max={60}
                   unit="m"
                   onChange={(height) => updateStage(stage.id, { height })}
@@ -487,37 +500,118 @@ export function InspectorPanel() {
                   className={inputClass}
                 />
               </label>
-              <label className="block">
-                <span className="text-[#9e9e9e] text-[11px]">Movement</span>
-                <select
-                  value={(guard.mobile ?? true) ? 'moving' : 'static'}
-                  onChange={(e) =>
-                    updateGuard(guard.id, { mobile: e.target.value === 'moving' })
-                  }
-                  className={inputClass}
-                >
-                  <option value="static">Static Guard (Fixed Post)</option>
-                  <option value="moving">Moving Guard (Dynamic Patrol)</option>
-                </select>
-              </label>
-              <label className="block">
-                <span className="text-[#9e9e9e] text-[11px]">Guard Role</span>
-                <select
-                  value={guard.mode}
-                  onChange={(e) =>
-                    updateGuard(guard.id, { mode: e.target.value as 'throttle' | 'redirect' })
-                  }
-                  className={inputClass}
-                >
-                  <option value="throttle">Throttle (Slow Surges)</option>
-                  <option value="redirect">Redirect (Steer Flow)</option>
-                </select>
-              </label>
+              {guard.role === 'medic' ||
+              guard.role === 'medic_alarm' ||
+              guard.role === 'medic_patrol' ||
+              guard.role === 'medic_static' ? (
+                <div className="block">
+                  <span className="text-[#9e9e9e] text-[11px] block mb-1">Medic Type</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'medic_alarm', label: 'Alarm', icon: Siren, mobile: true, defaultName: 'Alarm Medic' },
+                        { id: 'medic_patrol', label: 'Patrol', icon: HeartPulse, mobile: true, defaultName: 'Patrol Medic' },
+                        { id: 'medic_static', label: 'Static', icon: Cross, mobile: false, defaultName: 'Static Medic' },
+                      ] as const
+                    ).map((opt) => {
+                      const OptIcon = opt.icon;
+                      const active =
+                        guard.role === opt.id ||
+                        (opt.id === 'medic_alarm' && guard.role === 'medic');
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            const isDefaultName =
+                              guard.name === 'Alarm Medic' ||
+                              guard.name === 'Patrol Medic' ||
+                              guard.name === 'Static Medic' ||
+                              guard.name === 'Medic';
+                            updateGuard(guard.id, {
+                              role: opt.id,
+                              mobile: opt.mobile,
+                              ...(isDefaultName ? { name: opt.defaultName } : {}),
+                            });
+                          }}
+                          className={`flex flex-col items-center justify-center gap-1 py-1.5 rounded border text-[10px] transition ${
+                            active
+                              ? 'bg-rose-500/20 text-rose-200 border-rose-400/70 font-medium'
+                              : 'bg-[#161618] text-[#a1a1aa] border-[#323236] hover:text-white hover:bg-[#26262a]'
+                          }`}
+                        >
+                          <OptIcon className="w-3.5 h-3.5" />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="block">
+                    <span className="text-[#9e9e9e] text-[11px] block mb-1">Patrol Type</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const isDefaultName =
+                            guard.name === 'Static Guard' || guard.name === 'Moving Guard';
+                          updateGuard(guard.id, {
+                            mobile: true,
+                            ...(isDefaultName ? { name: 'Moving Guard' } : {}),
+                          });
+                        }}
+                        className={`flex items-center justify-center gap-1.5 py-1.5 rounded border text-[10.5px] transition ${
+                          (guard.mobile ?? true)
+                            ? 'bg-sky-500/20 text-sky-200 border-sky-400/70 font-medium'
+                            : 'bg-[#161618] text-[#a1a1aa] border-[#323236] hover:text-white hover:bg-[#26262a]'
+                        }`}
+                      >
+                        <Compass className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Moving Patrol</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const isDefaultName =
+                            guard.name === 'Static Guard' || guard.name === 'Moving Guard';
+                          updateGuard(guard.id, {
+                            mobile: false,
+                            ...(isDefaultName ? { name: 'Static Guard' } : {}),
+                          });
+                        }}
+                        className={`flex items-center justify-center gap-1.5 py-1.5 rounded border text-[10.5px] transition ${
+                          !(guard.mobile ?? true)
+                            ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/70 font-medium'
+                            : 'bg-[#161618] text-[#a1a1aa] border-[#323236] hover:text-white hover:bg-[#26262a]'
+                        }`}
+                      >
+                        <Shield className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>Static Guard</span>
+                      </button>
+                    </div>
+                  </div>
+                  <label className="block">
+                    <span className="text-[#9e9e9e] text-[11px]">Guard Role</span>
+                    <select
+                      value={guard.mode}
+                      onChange={(e) =>
+                        updateGuard(guard.id, { mode: e.target.value as 'throttle' | 'redirect' })
+                      }
+                      className={inputClass}
+                    >
+                      <option value="throttle">Throttle (Slow Surges)</option>
+                      <option value="redirect">Redirect (Steer Flow)</option>
+                    </select>
+                  </label>
+                </>
+              )}
               <CadSlider
                 label="Control Radius"
                 displayValue={`${guard.radius}m`}
                 value={guard.radius}
-                min={4}
+                min={1}
                 max={28}
                 step={1}
                 onChange={(radius) => updateGuard(guard.id, { radius })}
@@ -526,23 +620,32 @@ export function InspectorPanel() {
                 label="Safe Queue Capacity"
                 displayValue={`${guard.queue_capacity ?? 16} ppl`}
                 value={guard.queue_capacity ?? 16}
-                min={10}
-                max={20}
+                min={1}
+                max={30}
                 step={1}
                 onChange={(queue_capacity) => updateGuard(guard.id, { queue_capacity })}
               />
-              <CadSlider
-                label="Orientation / Angle"
-                displayValue={`${radToDeg(guard.redirect_angle)}°`}
-                value={radToDeg(guard.redirect_angle)}
-                min={-180}
-                max={180}
-                step={1}
-                onChange={(deg) => updateGuard(guard.id, { redirect_angle: degToRad(deg) })}
-              />
+              {!(guard.mobile ?? true) &&
+                guard.role !== 'medic' &&
+                guard.role !== 'medic_alarm' &&
+                guard.role !== 'medic_patrol' &&
+                guard.role !== 'medic_static' && (
+                  <CadSlider
+                    label="Orientation / Angle"
+                    displayValue={`${radToDeg(guard.redirect_angle)}°`}
+                    value={radToDeg(guard.redirect_angle)}
+                    min={-180}
+                    max={180}
+                    step={1}
+                    onChange={(deg) => updateGuard(guard.id, { redirect_angle: degToRad(deg) })}
+                  />
+                )}
               {(guard.mobile ?? true) && (() => {
                 const route = guard.patrol_route ?? [];
                 const isDrawing = editingRouteGuardId === guard.id;
+                const isLoop =
+                  route.length >= 2 &&
+                  Math.hypot(route[route.length - 1].x - guard.x, route[route.length - 1].y - guard.y) <= 1.5;
                 let totalLen = 0;
                 if (route.length > 0) {
                   let prev = { x: guard.x, y: guard.y };
@@ -556,7 +659,9 @@ export function InspectorPanel() {
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-[#9e9e9e] font-medium">Patrol Route</span>
                       <span className="font-mono text-[10px] text-cyan-300">
-                        {route.length > 0 ? `${route.length} pts · ${totalLen.toFixed(0)}m` : 'Auto Patrol'}
+                        {route.length > 0
+                          ? `${route.length} pts · ${totalLen.toFixed(0)}m · ${isLoop ? 'Loop' : 'Open'}`
+                          : 'Auto Patrol'}
                       </span>
                     </div>
                     <button
@@ -570,6 +675,28 @@ export function InspectorPanel() {
                     >
                       {isDrawing ? 'Finish Drawing Route (Esc)' : route.length > 0 ? 'Continue / Add Waypoints' : 'Draw Patrol Route'}
                     </button>
+                    {route.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isLoop) {
+                            updateGuard(guard.id, { patrol_route: route.slice(0, -1) });
+                          } else {
+                            if (isDrawing) setEditingRouteGuardId(null);
+                            updateGuard(guard.id, {
+                              patrol_route: [...route, { x: guard.x, y: guard.y }],
+                            });
+                          }
+                        }}
+                        className={`w-full py-1 rounded-md border text-[10.5px] font-medium transition ${
+                          isLoop
+                            ? 'bg-[#161618] hover:bg-[#2a2a30] text-[#cccccc] border-[#36363c]'
+                            : 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border-emerald-500/50'
+                        }`}
+                      >
+                        {isLoop ? 'Open Line (Ping-Pong)' : 'Close Loop (Re-loop Route)'}
+                      </button>
+                    )}
                     {route.length > 0 && (
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
@@ -612,11 +739,29 @@ export function InspectorPanel() {
                   className={inputClass}
                 />
               </label>
+              <label className="block">
+                <span className="text-[#9e9e9e] text-[11px]">Activity / Booth Type</span>
+                <select
+                  value={adSpot.kind ?? 'ad'}
+                  onChange={(e) =>
+                    updateAdSpot(adSpot.id, {
+                      kind: e.target.value as 'ad' | 'ferris' | 'arcade' | 'food' | 'chill',
+                    })
+                  }
+                  className={inputClass}
+                >
+                  <option value="ad">Advertised Spot (Short Promo)</option>
+                  <option value="ferris">Ferris Wheel (Fun Ride)</option>
+                  <option value="arcade">Arcade / Games</option>
+                  <option value="food">Food & Drinks Court</option>
+                  <option value="chill">Chill Lounge</option>
+                </select>
+              </label>
               <CadSlider
                 label="Attraction Radius"
                 displayValue={`${adSpot.radius}m`}
                 value={adSpot.radius}
-                min={6}
+                min={2}
                 max={40}
                 step={1}
                 onChange={(radius) => updateAdSpot(adSpot.id, { radius })}
@@ -634,7 +779,7 @@ export function InspectorPanel() {
                 label="Dwell Time"
                 displayValue={`${adSpot.dwell_seconds}s`}
                 value={adSpot.dwell_seconds}
-                min={3}
+                min={1}
                 max={25}
                 step={1}
                 onChange={(dwell_seconds) => updateAdSpot(adSpot.id, { dwell_seconds })}
@@ -687,7 +832,7 @@ export function InspectorPanel() {
               <CadStepper
                 label="Opening Width"
                 value={gate.width}
-                min={4}
+                min={1}
                 max={30}
                 unit="m"
                 onChange={(width) => updateGate(gate.id, { width })}
@@ -761,7 +906,7 @@ export function InspectorPanel() {
                 </div>
                 <input
                   type="range"
-                  min={2}
+                  min={1}
                   max={20}
                   step={1}
                   value={road.width}
@@ -769,19 +914,118 @@ export function InspectorPanel() {
                   className="w-full accent-slate-300"
                 />
               </div>
-              <div className="text-[11px] text-[#9e9e9e]">
-                {road.points.length} pts ·{' '}
-                <strong className="text-white font-mono">
-                  {road.points
-                    .reduce((sum, pt, idx) => {
-                      if (idx === 0) return 0;
-                      const prev = road.points[idx - 1];
-                      return sum + Math.hypot(pt.x - prev.x, pt.y - prev.y);
-                    }, 0)
-                    .toFixed(1)}
-                  m
-                </strong>
+              <div className="flex items-center justify-between text-[11px] text-[#9e9e9e]">
+                <span>
+                  {road.points.length} pts ·{' '}
+                  <strong className="text-white font-mono">
+                    {road.points
+                      .reduce((sum, pt, idx) => {
+                        if (idx === 0) return 0;
+                        const prev = road.points[idx - 1];
+                        return sum + Math.hypot(pt.x - prev.x, pt.y - prev.y);
+                      }, 0)
+                      .toFixed(1)}
+                    m
+                  </strong>
+                </span>
+                <button
+                  onClick={() => {
+                    const last = road.points[road.points.length - 1] ?? { x: 0, y: 0 };
+                    const curW = Array.from(
+                      { length: Math.max(0, road.points.length - 1) },
+                      (_, idx) => road.edge_widths?.[idx] ?? road.width ?? 6,
+                    );
+                    updateRoad(road.id, {
+                      points: [...road.points, { x: last.x + 8, y: last.y }],
+                      edge_widths: [...curW, road.width ?? 6],
+                    });
+                  }}
+                  className="px-2 py-0.5 rounded-sm bg-[#323234] text-[#e5e5e5] hover:bg-[#3e3e42] flex items-center gap-1"
+                >
+                  <Plus className="w-3 h-3" />
+                  Point
+                </button>
               </div>
+              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                {road.points.map((pt, idx) => (
+                  <div key={idx} className="flex items-center gap-1.5">
+                    <span className="w-5 text-[10px] text-[#7a7a7e] font-mono">P{idx + 1}</span>
+                    <div className="flex-1 grid grid-cols-2 gap-1">
+                      <CadStepper
+                        label="X"
+                        value={Math.round(pt.x)}
+                        onChange={(x) =>
+                          updateRoad(road.id, {
+                            points: road.points.map((p, i) => (i === idx ? { ...p, x } : p)),
+                          })
+                        }
+                      />
+                      <CadStepper
+                        label="Y"
+                        value={Math.round(pt.y)}
+                        onChange={(y) =>
+                          updateRoad(road.id, {
+                            points: road.points.map((p, i) => (i === idx ? { ...p, y } : p)),
+                          })
+                        }
+                      />
+                    </div>
+                    {road.points.length > 2 && (
+                      <button
+                        onClick={() => {
+                          const nextPts = road.points.filter((_, i) => i !== idx);
+                          const curW = Array.from(
+                            { length: road.points.length - 1 },
+                            (_, i) => road.edge_widths?.[i] ?? road.width ?? 6,
+                          );
+                          const remEdge = Math.min(idx, curW.length - 1);
+                          curW.splice(remEdge, 1);
+                          updateRoad(road.id, { points: nextPts, edge_widths: curW });
+                        }}
+                        className="p-1 text-[#7a7a7e] hover:text-red-400"
+                        title="Remove point"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {road.points.length >= 2 && (
+                <div className="pt-2 border-t border-[#323236] space-y-2">
+                  <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">
+                    Per-Edge Width
+                  </div>
+                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                    {road.points.slice(0, -1).map((a, idx) => {
+                      const b = road.points[idx + 1];
+                      const len = Math.hypot(b.x - a.x, b.y - a.y);
+                      const ew = road.edge_widths?.[idx] ?? road.width ?? 6;
+                      return (
+                        <div key={idx} className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-[#cccccc]">
+                            <span className="font-mono">
+                              Edge {idx + 1} <span className="text-[#7a7a7e]">({len.toFixed(1)}m)</span>
+                            </span>
+                            <span className="font-mono text-white">{ew}m</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={1}
+                            max={20}
+                            step={1}
+                            value={ew}
+                            onChange={(e) =>
+                              updateRoadEdgeWidth(road.id, idx, Number(e.target.value))
+                            }
+                            className="w-full accent-sky-400"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -936,9 +1180,9 @@ export function InspectorPanel() {
             label="Target Crowd Size"
             displayValue={`${layout.config.target_crowd_size}`}
             value={layout.config.target_crowd_size}
-            min={200}
+            min={10}
             max={4000}
-            step={100}
+            step={10}
             onChange={(target_crowd_size) => {
               updateConfig({ target_crowd_size });
               simClient.updateConfig({ ...layout.config, target_crowd_size });
@@ -962,8 +1206,8 @@ export function InspectorPanel() {
             label="VIP Attendance"
             displayValue={`${Math.round((layout.config.vip_ratio ?? 0.1) * 100)}%`}
             value={layout.config.vip_ratio ?? 0.1}
-            min={0.05}
-            max={0.15}
+            min={0}
+            max={0.25}
             step={0.01}
             onChange={(vip_ratio) => updateConfig({ vip_ratio })}
           />
@@ -972,7 +1216,7 @@ export function InspectorPanel() {
             label="Crush Injury Density"
             displayValue={`${layout.config.injury_density_threshold.toFixed(1)} p/m²`}
             value={layout.config.injury_density_threshold}
-            min={3.0}
+            min={1.5}
             max={6.5}
             step={0.25}
             onChange={(injury_density_threshold) => updateConfig({ injury_density_threshold })}

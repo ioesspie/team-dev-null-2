@@ -42,6 +42,28 @@ export interface SelectedEdge {
   edgeIndex: number;
 }
 
+export interface SimLayerVisibility {
+  crowd: boolean;
+  staff: boolean;
+  roads: boolean;
+  fences: boolean;
+  stages: boolean;
+  adSpots: boolean;
+  zones: boolean;
+  incidents: boolean;
+}
+
+export const DEFAULT_SIM_LAYERS: SimLayerVisibility = {
+  crowd: true,
+  staff: true,
+  roads: true,
+  fences: true,
+  stages: true,
+  adSpots: true,
+  zones: true,
+  incidents: true,
+};
+
 interface FestivalState {
   page: 'landing' | 'workspace';
   projectName: string;
@@ -61,6 +83,7 @@ interface FestivalState {
   orthoMode: boolean;
   showHeatmap: boolean;
   showZones: boolean;
+  simLayers: SimLayerVisibility;
   showSettings: boolean;
   showShortcuts: boolean;
   colorMode: ColorMode;
@@ -84,6 +107,8 @@ interface FestivalState {
   setOrthoMode: (ortho: boolean) => void;
   setShowHeatmap: (show: boolean) => void;
   setShowZones: (show: boolean) => void;
+  toggleSimLayer: (layer: keyof SimLayerVisibility) => void;
+  resetSimLayers: () => void;
   setShowSettings: (show: boolean) => void;
   setShowShortcuts: (show: boolean) => void;
   setColorMode: (mode: ColorMode) => void;
@@ -112,6 +137,7 @@ interface FestivalState {
   mergeFenceNodes: (nodes: { fenceId: string; vertexIdx: number }[]) => void;
   addRoad: (road: Road) => void;
   updateRoad: (id: string, patch: Partial<Road>) => void;
+  updateRoadEdgeWidth: (id: string, edgeIndex: number, width: number) => void;
   addGuard: (guard: Guard) => void;
   updateGuard: (id: string, patch: Partial<Guard>) => void;
   addAdSpot: (ad: AdSpot) => void;
@@ -200,6 +226,7 @@ export const useFestivalStore = create<FestivalState>((set) => ({
   orthoMode: false,
   showHeatmap: false,
   showZones: true,
+  simLayers: { ...DEFAULT_SIM_LAYERS },
   showSettings: false,
   showShortcuts: false,
   colorMode: 'status',
@@ -252,6 +279,11 @@ export const useFestivalStore = create<FestivalState>((set) => ({
   setOrthoMode: (orthoMode) => set({ orthoMode }),
   setShowHeatmap: (showHeatmap) => set({ showHeatmap }),
   setShowZones: (showZones) => set({ showZones }),
+  toggleSimLayer: (layer) =>
+    set((s) => ({
+      simLayers: { ...s.simLayers, [layer]: !s.simLayers[layer] },
+    })),
+  resetSimLayers: () => set({ simLayers: { ...DEFAULT_SIM_LAYERS } }),
   setShowSettings: (showSettings) => set({ showSettings }),
   setShowShortcuts: (showShortcuts) => set({ showShortcuts }),
   setColorMode: (colorMode) => set({ colorMode }),
@@ -664,40 +696,45 @@ export const useFestivalStore = create<FestivalState>((set) => ({
         }
       }
 
-      // If start or end meets an open endpoint of an existing road (same width), unite them into one road!
-      const near = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.y - b.y) <= 1.2;
-      const dedupe = (arr: Vec2[]) => {
-        const out: Vec2[] = [];
-        for (const p of arr) {
-          const prev = out[out.length - 1];
-          if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.1) out.push(p);
-        }
-        return out;
-      };
+      // Build explicit per-edge widths for the new road
+      const baseW = road.width ?? 6;
+      const newWidths: number[] = Array.from(
+        { length: pts.length - 1 },
+        (_, i) => road.edge_widths?.[i] ?? baseW,
+      );
+      const getRoadWidths = (r: Road) =>
+        Array.from({ length: Math.max(0, r.points.length - 1) }, (_, i) => r.edge_widths?.[i] ?? r.width ?? 6);
+
+      // If start or end meets an open endpoint of an existing road (any width!), unite into one component!
+      const near = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.y - b.y) <= 1.4;
       for (const existing of next.roads) {
-        if (Math.abs((existing.width ?? 6) - (road.width ?? 6)) > 0.5) continue;
         if (existing.points.length < 2) continue;
+        const exW = getRoadWidths(existing);
         const exStart = existing.points[0];
         const exEnd = existing.points[existing.points.length - 1];
         if (near(pts[0], exEnd)) {
-          existing.points = dedupe([...existing.points, ...pts.slice(1)]);
+          existing.points = [...existing.points, ...pts.slice(1)];
+          existing.edge_widths = [...exW, ...newWidths];
           return { ...commit(state, next), selectedId: existing.id, selectedIds: [existing.id] };
         }
         if (near(pts[0], exStart)) {
-          existing.points = dedupe([...pts.slice(1).reverse(), ...existing.points]);
+          existing.points = [...pts.slice(1).reverse(), ...existing.points];
+          existing.edge_widths = [...newWidths.slice().reverse(), ...exW];
           return { ...commit(state, next), selectedId: existing.id, selectedIds: [existing.id] };
         }
         if (near(pts[pts.length - 1], exStart)) {
-          existing.points = dedupe([...pts.slice(0, -1), ...existing.points]);
+          existing.points = [...pts.slice(0, -1), ...existing.points];
+          existing.edge_widths = [...newWidths, ...exW];
           return { ...commit(state, next), selectedId: existing.id, selectedIds: [existing.id] };
         }
         if (near(pts[pts.length - 1], exEnd)) {
-          existing.points = dedupe([...existing.points, ...pts.slice(0, -1).reverse()]);
+          existing.points = [...existing.points, ...pts.slice(0, -1).reverse()];
+          existing.edge_widths = [...exW, ...newWidths.slice().reverse()];
           return { ...commit(state, next), selectedId: existing.id, selectedIds: [existing.id] };
         }
       }
 
-      next.roads.push({ ...road, points: pts });
+      next.roads.push({ ...road, points: pts, edge_widths: newWidths });
       return { ...commit(state, next), selectedId: road.id, selectedIds: [road.id] };
     }),
 
@@ -707,6 +744,24 @@ export const useFestivalStore = create<FestivalState>((set) => ({
       const item = (next.roads ?? []).find((r) => r.id === id);
       if (!item) return state;
       Object.assign(item, patch);
+      if (patch.width !== undefined && !patch.edge_widths) {
+        // Updating base width resets uniform edge widths
+        item.edge_widths = Array.from({ length: Math.max(0, item.points.length - 1) }, () => patch.width!);
+      }
+      return { layout: next };
+    }),
+
+  updateRoadEdgeWidth: (id, edgeIndex, width) =>
+    set((state) => {
+      const next = deepClone(state.layout);
+      const item = (next.roads ?? []).find((r) => r.id === id);
+      if (!item || edgeIndex < 0 || edgeIndex >= item.points.length - 1) return state;
+      const widths = Array.from(
+        { length: item.points.length - 1 },
+        (_, i) => item.edge_widths?.[i] ?? item.width ?? 6,
+      );
+      widths[edgeIndex] = Math.max(2, Math.min(20, width));
+      item.edge_widths = widths;
       return { layout: next };
     }),
 

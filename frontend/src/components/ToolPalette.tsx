@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Coffee,
   Compass,
   Crown,
+  Cross,
+  FerrisWheel,
+  Gamepad2,
   Hand,
   HeartPulse,
   LandPlot,
@@ -13,9 +17,11 @@ import {
   Route,
   Shield,
   ShieldCheck,
+  Siren,
   Speaker,
   Spline,
   Tent,
+  Utensils,
 } from 'lucide-react';
 import { useFestivalStore } from '../store/useFestivalStore';
 import type { EditorTool } from '../types/festival';
@@ -31,6 +37,7 @@ interface ToolOption {
 interface ToolCategory {
   id: string;
   label: string;
+  noDrawer?: boolean;
   options: ToolOption[];
 }
 
@@ -83,8 +90,35 @@ const CATEGORIES: ToolCategory[] = [
     ],
   },
   {
+    id: 'gates',
+    label: 'GATES',
+    options: [
+      {
+        id: 'gate_entrance',
+        label: 'Queue',
+        desc: 'Draw green node-to-node queue gate (connects to fences)',
+        shortcut: 'I',
+        icon: ListOrdered,
+      },
+      {
+        id: 'gate_vip',
+        label: 'VIP Queue',
+        desc: 'Draw gold node-to-node VIP-only queue gate',
+        shortcut: 'K',
+        icon: ShieldCheck,
+      },
+      {
+        id: 'gate_exit',
+        label: 'Exit',
+        desc: 'Off-map exit portal · people leave the map',
+        shortcut: 'O',
+        icon: LogOut,
+      },
+    ],
+  },
+  {
     id: 'stages',
-    label: 'STAGE',
+    label: 'STAGES',
     options: [
       {
         id: 'stage_main',
@@ -117,67 +151,81 @@ const CATEGORIES: ToolCategory[] = [
     ],
   },
   {
-    id: 'flow',
-    label: 'FLOW',
+    id: 'helpers',
+    label: 'HELPER',
     options: [
       {
-        id: 'guard_throttle',
-        label: 'Static Guard',
-        desc: 'Fixed post · keeps 10–20 ppl in safe queue',
-        shortcut: 'G',
+        id: 'guard_redirect',
+        label: 'Patrol',
+        desc: 'Security guard · switch Moving / Static while placing',
+        shortcut: 'R',
         icon: Shield,
       },
       {
-        id: 'guard_redirect',
-        label: 'Moving Guard',
-        desc: 'Dynamic patrol · intercepts bottlenecks',
-        shortcut: 'R',
-        icon: Compass,
-      },
-      {
-        id: 'guard_medic',
+        id: 'guard_medic_alarm',
         label: 'Medic',
-        desc: 'Patrols route · finds & heals injured attendees',
+        desc: 'First-aid responder · switch Alarm / Patrol / Static while placing',
         shortcut: 'M',
         icon: HeartPulse,
       },
+    ],
+  },
+  {
+    id: 'ads',
+    label: 'ADS',
+    noDrawer: true,
+    options: [
       {
         id: 'ad_spot',
         label: 'Advertised Spot',
-        desc: 'Attractor zone to free congested space',
+        desc: 'Short-stay sponsor booth that relieves congestion',
         shortcut: 'A',
         icon: Megaphone,
       },
     ],
   },
   {
-    id: 'gates',
-    label: 'GATE',
+    id: 'fun',
+    label: 'FUN',
     options: [
       {
-        id: 'gate_entrance',
-        label: 'Queue',
-        desc: 'Draw green node-to-node queue gate (connects to fences)',
-        shortcut: 'I',
-        icon: ListOrdered,
+        id: 'fun_ferris',
+        label: 'Ferris Wheel',
+        desc: 'Iconic festival ride · big enjoyment boost',
+        shortcut: 'F',
+        icon: FerrisWheel,
       },
       {
-        id: 'gate_vip',
-        label: 'VIP Queue',
-        desc: 'Draw gold node-to-node VIP-only queue gate',
-        shortcut: 'K',
-        icon: ShieldCheck,
+        id: 'fun_arcade',
+        label: 'Arcade / Games',
+        desc: 'Interactive games booth · draws crowds & boosts fun',
+        shortcut: 'J',
+        icon: Gamepad2,
       },
       {
-        id: 'gate_exit',
-        label: 'Exit',
-        desc: 'Off-map exit portal · people leave the map',
-        shortcut: 'O',
-        icon: LogOut,
+        id: 'fun_food',
+        label: 'Food & Drinks',
+        desc: 'Festival food court · boosts enjoyment & calms crowd',
+        shortcut: 'N',
+        icon: Utensils,
+      },
+      {
+        id: 'fun_chill',
+        label: 'Chill Lounge',
+        desc: 'Relaxing hangout · relieves stress for peaceful fans',
+        shortcut: 'C',
+        icon: Coffee,
       },
     ],
   },
 ];
+
+const isPatrolTool = (t: EditorTool) => t === 'guard_redirect' || t === 'guard_throttle';
+const isMedicTool = (t: EditorTool) =>
+  t === 'guard_medic' ||
+  t === 'guard_medic_alarm' ||
+  t === 'guard_medic_patrol' ||
+  t === 'guard_medic_static';
 
 export function ToolPalette() {
   const { mode, activeTool, setActiveTool } = useFestivalStore();
@@ -185,18 +233,25 @@ export function ToolPalette() {
   const [lastUsedByCategory, setLastUsedByCategory] = useState<Record<string, EditorTool>>({
     select: 'select',
     draw: 'fence',
-    stages: 'stage_main',
-    flow: 'guard_throttle',
     gates: 'gate_entrance',
+    stages: 'stage_main',
+    helpers: 'guard_redirect',
+    ads: 'ad_spot',
+    fun: 'fun_ferris',
   });
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Keep category representative icon synced when user switches tools via hotkeys
+  // Keep category representative icon synced when user switches tools via hotkeys or placement pills
   useEffect(() => {
+    const normalized: EditorTool = isPatrolTool(activeTool)
+      ? 'guard_redirect'
+      : isMedicTool(activeTool)
+        ? 'guard_medic_alarm'
+        : activeTool;
     for (const cat of CATEGORIES) {
-      if (cat.options.some((o) => o.id === activeTool)) {
+      if (cat.options.some((o) => o.id === normalized)) {
         setLastUsedByCategory((prev) =>
-          prev[cat.id] === activeTool ? prev : { ...prev, [cat.id]: activeTool },
+          prev[cat.id] === normalized ? prev : { ...prev, [cat.id]: normalized },
         );
         break;
       }
@@ -232,11 +287,30 @@ export function ToolPalette() {
       className="relative z-30 w-14 shrink-0 border-r border-[#2e2e32] bg-[#1f1f22] py-2.5 px-1.5 flex flex-col items-center gap-2 select-none"
     >
       {CATEGORIES.map((cat) => {
-        const isCatActive = cat.options.some((o) => o.id === activeTool);
-        const repId = isCatActive ? activeTool : lastUsedByCategory[cat.id] ?? cat.options[0].id;
+        const normalizedActive: EditorTool = isPatrolTool(activeTool)
+          ? 'guard_redirect'
+          : isMedicTool(activeTool)
+            ? 'guard_medic_alarm'
+            : activeTool;
+        const isCatActive = cat.options.some((o) => o.id === normalizedActive);
+        const repId = isCatActive
+          ? normalizedActive
+          : lastUsedByCategory[cat.id] ?? cat.options[0].id;
         const repOption = cat.options.find((o) => o.id === repId) ?? cat.options[0];
-        const Icon = repOption.icon;
+        const Icon =
+          cat.id === 'helpers' && isCatActive
+            ? activeTool === 'guard_throttle'
+              ? Shield
+              : activeTool === 'guard_redirect'
+                ? Compass
+                : activeTool === 'guard_medic_static'
+                  ? Cross
+                  : activeTool === 'guard_medic_patrol'
+                    ? HeartPulse
+                    : Siren
+            : repOption.icon;
         const isOpen = openCategoryId === cat.id;
+        const hasDrawer = !cat.noDrawer && cat.options.length > 1;
 
         return (
           <div key={cat.id} className="relative w-full flex flex-col items-center">
@@ -244,9 +318,13 @@ export function ToolPalette() {
               type="button"
               onClick={() => {
                 setActiveTool(repOption.id);
-                setOpenCategoryId(isOpen ? null : cat.id);
+                setOpenCategoryId(hasDrawer ? (isOpen ? null : cat.id) : null);
               }}
-              title={`${repOption.label} (${repOption.shortcut}) — Click for options`}
+              title={
+                hasDrawer
+                  ? `${repOption.label} (${repOption.shortcut}) — Click for options`
+                  : `${repOption.label} (${repOption.shortcut})`
+              }
               className={`relative w-10 h-10 rounded-md flex flex-col items-center justify-center gap-0.5 border transition ${
                 isCatActive || isOpen
                   ? 'bg-[#313137] text-white border-[#63636e] shadow-sm'
@@ -261,21 +339,23 @@ export function ToolPalette() {
                 {cat.label}
               </span>
               {/* Classic CAD/Photoshop bottom-right flyout triangle */}
-              <span
-                className="absolute bottom-0.5 right-0.5 w-0 h-0 border-l-[4px] border-l-transparent border-b-[4px] border-b-[#7a7a80]"
-                aria-hidden="true"
-              />
+              {hasDrawer && (
+                <span
+                  className="absolute bottom-0.5 right-0.5 w-0 h-0 border-l-[4px] border-l-transparent border-b-[4px] border-b-[#7a7a80]"
+                  aria-hidden="true"
+                />
+              )}
             </button>
 
             {/* Flyout Popup Drawer */}
-            {isOpen && (
+            {hasDrawer && isOpen && (
               <div className="absolute left-full top-0 ml-2 w-60 rounded-md border border-[#3c3c44] bg-[#202024]/98 backdrop-blur-md shadow-2xl p-1.5 space-y-1 z-50">
                 <div className="px-2 py-1 text-[9px] font-mono uppercase tracking-wider text-[#7e7e82] border-b border-[#323234]">
                   {cat.label} TOOLS
                 </div>
                 {cat.options.map((opt) => {
                   const OptIcon = opt.icon;
-                  const optActive = activeTool === opt.id;
+                  const optActive = normalizedActive === opt.id;
                   return (
                     <button
                       key={opt.id}

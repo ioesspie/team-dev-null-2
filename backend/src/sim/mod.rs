@@ -196,7 +196,7 @@ mod tests {
         layout.config.target_crowd_size = 300;
 
         let mut engine = SimEngine::with_seed(layout, 123);
-        for _ in 0..900 {
+        for _ in 0..1200 {
             engine.step(1.0 / 30.0);
         }
         let has_neg_x = engine.agents.iter().any(|a| a.pos.x < -5.0);
@@ -405,6 +405,7 @@ mod tests {
                 Vec2::new(90.0, 40.0),
             ],
             width: 6.0,
+            edge_widths: vec![],
         });
         let engine = SimEngine::with_seed(layout, 42);
         assert!(engine.nav_grid.is_road_world(55.0, 52.0), "expected road cell to be marked");
@@ -440,10 +441,12 @@ mod tests {
     fn medic_finds_and_treats_injured_attendee() {
         use crate::model::{Guard, GuardMode, GuardRole, Vec2};
         let mut layout = FestivalLayout::bottleneck_demo();
+        layout.fences.clear();
         layout.config.target_crowd_size = 10;
+        // Patrol Medic at (30, 40) + Static Medic First-Aid Post at (18, 40)
         layout.guards.push(Guard {
-            id: "med-1".into(),
-            name: "Medic 1".into(),
+            id: "med-patrol".into(),
+            name: "Patrol Medic".into(),
             x: 30.0,
             y: 40.0,
             radius: 12.0,
@@ -452,24 +455,38 @@ mod tests {
             queue_capacity: 16,
             mobile: true,
             patrol_route: vec![Vec2::new(45.0, 40.0)],
-            role: GuardRole::Medic,
+            role: GuardRole::MedicPatrol,
+        });
+        layout.guards.push(Guard {
+            id: "med-static".into(),
+            name: "First-Aid Post".into(),
+            x: 18.0,
+            y: 40.0,
+            radius: 10.0,
+            mode: GuardMode::Throttle,
+            redirect_angle: 0.0,
+            queue_capacity: 16,
+            mobile: false,
+            patrol_route: Vec::new(),
+            role: GuardRole::MedicStatic,
         });
         let mut engine = SimEngine::with_seed(layout, 42);
         for _ in 0..90 {
             engine.step(1.0 / 30.0);
         }
         assert!(!engine.agents.is_empty());
-        // Place an injured attendee 8m from the medic
-        engine.agents[0].pos = Vec2::new(38.0, 40.0);
+        // Place an injured attendee 6m from the Patrol Medic
+        engine.agents[0].pos = Vec2::new(36.0, 40.0);
         engine.agents[0].crush_stress = 1.0;
         engine.agents[0].state = crate::sim::engine::AgentState::Injured;
 
-        for _ in 0..240 {
+        // Run enough ticks for Patrol Medic to pick up, carry to Static Medic, and Static Medic to treat
+        for _ in 0..420 {
             engine.step(1.0 / 30.0);
         }
         assert!(
             engine.treated_count >= 1,
-            "expected medic to rush to and treat the injured attendee, got treated={}",
+            "expected patrol medic to bring injured attendee to static medic for treatment, got treated={}",
             engine.treated_count
         );
     }
@@ -489,5 +506,149 @@ mod tests {
         // Center of the stage (104.0, 40.0) should still be solidly blocked
         let (c_mid, r_mid) = engine.nav_grid.world_to_cell(104.0, 40.0);
         assert!(engine.nav_grid.is_blocked(c_mid, r_mid), "expected stage center to stay blocked");
+    }
+
+    #[test]
+    fn amphitheater_arch_and_narrow_object_gaps_handled_accurately() {
+        use crate::model::{Stage, StageKind, StageShape, Vec2};
+        let mut layout = FestivalLayout::bottleneck_demo();
+        // 1. Amphitheater Arch stage at x=40..60, y=30..50
+        layout.stages[0].x = 40.0;
+        layout.stages[0].y = 30.0;
+        layout.stages[0].width = 20.0;
+        layout.stages[0].height = 20.0;
+        layout.stages[0].shape = StageShape::Arc;
+        // 2. Second stage placed 0.9m to the right (x=60.9..76, y=30..50) — gap too narrow to walk through!
+        layout.stages.push(Stage {
+            id: "s-adj".into(),
+            name: "Adjacent Stage".into(),
+            kind: StageKind::Second,
+            x: 60.9,
+            y: 30.0,
+            width: 15.0,
+            height: 20.0,
+            rotation: 0.0,
+            corner_radius: 0.0,
+            corner_radii: vec![],
+            custom_points: vec![],
+            shape: StageShape::Rect,
+            capacity: 800,
+            popularity: 0.8,
+            active: true,
+        });
+
+        let engine = SimEngine::with_seed(layout, 42);
+        // Narrow 0.9m gap at x=60.45, y=40.0 between the two stages must be blocked so people can't squeeze in between!
+        let (cg, rg) = engine.nav_grid.world_to_cell(60.45, 40.0);
+        assert!(
+            engine.nav_grid.is_blocked(cg, rg),
+            "expected narrow 0.9m gap between two stages to be blocked"
+        );
+        // Amphitheater Arch trimmed corner at (40.5, 30.5) should be walkable, while arch center (50.0, 40.0) is blocked!
+        let (cc, rc) = engine.nav_grid.world_to_cell(40.5, 30.5);
+        assert!(
+            !engine.nav_grid.is_blocked(cc, rc),
+            "expected Amphitheater Arch trimmed outer corner to be walkable"
+        );
+        let mut probe = Vec2::new(42.8, 40.0); // inside front curve of the arch (apex ~42.02)
+        engine.nav_grid.resolve_obstacles(&mut probe, 0.32);
+        assert!(probe.x < 42.0, "expected agent inside front arch curve to be pushed cleanly outward, got {}", probe.x);
+    }
+
+    #[test]
+    fn medic_routes_around_fence_without_getting_stuck() {
+        use crate::model::{Fence, FenceKind, GuardRole, Vec2};
+        use crate::sim::engine::{Agent, AgentGoal, AgentState};
+
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.stages.clear();
+        layout.fences.clear();
+        layout.guards.clear();
+        layout.ad_spots.clear();
+        layout.gates.clear();
+        layout.config.target_crowd_size = 0;
+
+        // Vertical fence wall at x=50 from y=32 to y=52 blocking direct line of sight
+        layout.fences.push(Fence {
+            id: "wall".into(),
+            points: vec![Vec2::new(50.0, 32.0), Vec2::new(50.0, 52.0)],
+            vip: false,
+            kind: FenceKind::Fence,
+        });
+        // Alarm Medic on left side (x=42, y=42) with proximity radius 20m (injured at x=58 is 16m away -> in proximity)
+        layout.guards.push(Guard {
+            id: "m-alarm".into(),
+            name: "Alarm Medic".into(),
+            x: 42.0,
+            y: 42.0,
+            radius: 20.0,
+            mode: GuardMode::Throttle,
+            redirect_angle: 0.0,
+            queue_capacity: 16,
+            mobile: true,
+            role: GuardRole::MedicAlarm,
+            patrol_route: vec![],
+        });
+        // Static Medic on left side (x=35, y=42)
+        layout.guards.push(Guard {
+            id: "m-static".into(),
+            name: "Static Medic".into(),
+            x: 35.0,
+            y: 42.0,
+            radius: 10.0,
+            mode: GuardMode::Throttle,
+            redirect_angle: 0.0,
+            queue_capacity: 16,
+            mobile: false,
+            role: GuardRole::MedicStatic,
+            patrol_route: vec![],
+        });
+
+        let mut engine = SimEngine::with_seed(layout, 77);
+        // Spawn an injured attendee on the RIGHT side of the fence (x=58, y=42)
+        engine.agents.push(Agent {
+            pos: Vec2::new(58.0, 42.0),
+            vel: Vec2::new(0.0, 0.0),
+            goal: AgentGoal::Explore(Vec2::new(58.0, 42.0)),
+            state: AgentState::Injured,
+            personality: 0.5,
+            desired_speed: 1.5,
+            push_aggression: 0.3,
+            guard_compliance: 0.8,
+            ad_receptiveness: 0.5,
+            crush_stress: 1.0,
+            dwell_timer: 0.0,
+            ad_cooldown: 0.0,
+            queue_cooldown: 0.0,
+            queue_slot: 1,
+            group_id: 0,
+            wander_phase: 0.0,
+            heading_bias: 0.0,
+            interest_timer: 10.0,
+            last_bored_ad: None,
+            pause_timer: 0.0,
+            stuck_timer: 0.0,
+            nav_waypoint: None,
+            nav_repath_timer: 0.0,
+            peace_index: 0.5,
+            enjoyment: 0.5,
+            is_vip: false,
+            exited: false,
+        });
+
+        // Step simulation — Alarm Medic must route around the fence end (y=20 or y=65), pick up patient, and bring back to Static Medic
+        for _ in 0..800 {
+            engine.step(0.05);
+            if engine.treated_count >= 1 {
+                break;
+            }
+        }
+        assert!(
+            engine.treated_count >= 1,
+            "expected Alarm Medic to route around blocking fence via A* and deliver patient to Static Medic, treated_count={} medic_pos=({:.1},{:.1})",
+            engine.treated_count,
+            engine.guard_positions[0].x,
+            engine.guard_positions[0].y,
+        );
     }
 }

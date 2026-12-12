@@ -23,20 +23,175 @@ impl OrientedBox {
         };
         self.corner_radii[idx]
     }
+}
 
-    #[inline]
-    pub fn contains_local(&self, lx: f32, ly: f32) -> bool {
-        let r = self.corner_radius_at(lx, ly);
-        let iw = (self.half_w - r).max(0.0);
-        let ih = (self.half_h - r).max(0.0);
-        let qx = lx.abs() - iw;
-        let qy = ly.abs() - ih;
-        if qx <= 0.0 && qy <= 0.0 {
-            return true;
+#[derive(Debug, Clone)]
+pub enum StageObstacle {
+    RoundedBox(OrientedBox),
+    Polygon {
+        pts: Vec<Vec2>,
+        min_x: f32,
+        max_x: f32,
+        min_y: f32,
+        max_y: f32,
+    },
+}
+
+impl StageObstacle {
+    /// Build exact obstacle geometry matching the frontend's `traceStagePath` for all stage shapes.
+    pub fn from_stage(s: &crate::model::Stage) -> Self {
+        let cx = s.x + s.width * 0.5;
+        let cy = s.y + s.height * 0.5;
+        let half_w = s.width * 0.5;
+        let half_h = s.height * 0.5;
+        let cos_r = s.rotation.cos();
+        let sin_r = s.rotation.sin();
+        let to_world = |lx: f32, ly: f32| Vec2::new(cx + lx * cos_r - ly * sin_r, cy + lx * sin_r + ly * cos_r);
+
+        if s.custom_points.len() >= 3 {
+            let pts: Vec<Vec2> = s.custom_points.iter().map(|p| to_world(p.x, p.y)).collect();
+            return Self::from_polygon(pts);
         }
-        let ex = qx.max(0.0);
-        let ey = qy.max(0.0);
-        ex * ex + ey * ey <= r * r
+
+        match s.shape {
+            StageShape::Octagon => {
+                let c = s.width.min(s.height) * 0.28;
+                let local = [
+                    (-half_w + c, half_h),
+                    (half_w - c, half_h),
+                    (half_w, half_h - c),
+                    (half_w, -half_h + c),
+                    (half_w - c, -half_h),
+                    (-half_w + c, -half_h),
+                    (-half_w, -half_h + c),
+                    (-half_w, half_h - c),
+                ];
+                let pts = local.iter().map(|&(lx, ly)| to_world(lx, ly)).collect();
+                Self::from_polygon(pts)
+            }
+            StageShape::Arc => {
+                // Exact match for frontend's Amphitheater Arch quadratic Bezier curve
+                let arch = (s.width * 0.45).min(s.height * 0.45);
+                let mut pts = Vec::with_capacity(16);
+                pts.push(to_world(half_w, half_h));
+                pts.push(to_world(-half_w + arch, half_h));
+                // Quadratic Bezier: P0=(-half_w+arch, half_h), P1=(-half_w - arch*0.55, 0), P2=(-half_w+arch, -half_h)
+                let p0x = -half_w + arch;
+                let p0y = half_h;
+                let p1x = -half_w - arch * 0.55;
+                let p1y = 0.0;
+                let p2x = -half_w + arch;
+                let p2y = -half_h;
+                let segs = 12;
+                for i in 1..=segs {
+                    let t = i as f32 / segs as f32;
+                    let mt = 1.0 - t;
+                    let lx = mt * mt * p0x + 2.0 * mt * t * p1x + t * t * p2x;
+                    let ly = mt * mt * p0y + 2.0 * mt * t * p1y + t * t * p2y;
+                    pts.push(to_world(lx, ly));
+                }
+                pts.push(to_world(half_w, -half_h));
+                Self::from_polygon(pts)
+            }
+            StageShape::Rect | StageShape::Rounded => {
+                let max_r = half_w.min(half_h);
+                let base_r = s.corner_radius.max(0.0);
+                let corner_radii = [
+                    s.corner_radii.get(0).copied().unwrap_or(base_r).clamp(0.0, max_r),
+                    s.corner_radii.get(1).copied().unwrap_or(base_r).clamp(0.0, max_r),
+                    s.corner_radii.get(2).copied().unwrap_or(base_r).clamp(0.0, max_r),
+                    s.corner_radii.get(3).copied().unwrap_or(base_r).clamp(0.0, max_r),
+                ];
+                StageObstacle::RoundedBox(OrientedBox {
+                    cx,
+                    cy,
+                    half_w,
+                    half_h,
+                    cos_r,
+                    sin_r,
+                    corner_radii,
+                })
+            }
+        }
+    }
+
+    fn from_polygon(pts: Vec<Vec2>) -> Self {
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for p in &pts {
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
+        }
+        StageObstacle::Polygon {
+            pts,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        }
+    }
+
+    /// Returns true if world point `(wx, wy)` is inside the stage OR within `pad` meters of its surface.
+    pub fn contains_world_padded(&self, wx: f32, wy: f32, pad: f32) -> bool {
+        match self {
+            StageObstacle::RoundedBox(obb) => {
+                let dx = wx - obb.cx;
+                let dy = wy - obb.cy;
+                let lx = dx * obb.cos_r + dy * obb.sin_r;
+                let ly = -dx * obb.sin_r + dy * obb.cos_r;
+                let r = obb.corner_radius_at(lx, ly);
+                let iw = (obb.half_w - r).max(0.0);
+                let ih = (obb.half_h - r).max(0.0);
+                let ex = (lx.abs() - iw).max(0.0);
+                let ey = (ly.abs() - ih).max(0.0);
+                let rad = r + pad;
+                ex * ex + ey * ey <= rad * rad
+            }
+            StageObstacle::Polygon {
+                pts,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+            } => {
+                if wx < *min_x - pad || wx > *max_x + pad || wy < *min_y - pad || wy > *max_y + pad {
+                    return false;
+                }
+                if point_in_polygon(wx, wy, pts) {
+                    return true;
+                }
+                if pad <= 0.0 {
+                    return false;
+                }
+                let p = Vec2::new(wx, wy);
+                for i in 0..pts.len() {
+                    if dist_to_seg(p, pts[i], pts[(i + 1) % pts.len()]) <= pad {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        match self {
+            StageObstacle::RoundedBox(obb) => {
+                let r = (obb.half_w * obb.half_w + obb.half_h * obb.half_h).sqrt();
+                (obb.cx - r, obb.cx + r, obb.cy - r, obb.cy + r)
+            }
+            StageObstacle::Polygon {
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                ..
+            } => (*min_x, *max_x, *min_y, *max_y),
+        }
     }
 }
 
@@ -53,7 +208,7 @@ pub struct NavGrid {
     pub is_road: Vec<bool>,
     pub fence_segments: Vec<(Vec2, Vec2)>,
     pub land_border_segments: Vec<(Vec2, Vec2)>,
-    pub stage_boxes: Vec<OrientedBox>,
+    pub stage_boxes: Vec<StageObstacle>,
 }
 
 impl NavGrid {
@@ -75,8 +230,9 @@ impl NavGrid {
 
         // Rasterize roads (walkways preferred over grass; never block placement or movement)
         for road in &layout.roads {
-            let half_w = (road.width * 0.5).max(1.2);
-            for pair in road.points.windows(2) {
+            for (ei, pair) in road.points.windows(2).enumerate() {
+                let edge_w = road.edge_widths.get(ei).copied().unwrap_or(road.width);
+                let half_w = (edge_w * 0.5).max(1.2);
                 let a = pair[0];
                 let b = pair[1];
                 let min_x = a.x.min(b.x) - half_w;
@@ -99,58 +255,27 @@ impl NavGrid {
             }
         }
 
-        // Rasterize rotated stage footprints (respecting rounded corners!) as solid obstacles
+        // Rasterize stage footprints (exact Rect, Rounded, Amphitheater Arch, Octagon & Custom Polygons)
+        // with 0.55m clearance inflation so crowds never squeeze into narrow gaps between objects!
+        let stage_clearance_pad = 0.55f32;
         let mut stage_boxes = Vec::with_capacity(layout.stages.len());
         for s in &layout.stages {
-            let cx = s.x + s.width * 0.5;
-            let cy = s.y + s.height * 0.5;
-            let half_w = s.width * 0.5;
-            let half_h = s.height * 0.5;
-            let max_r = half_w.min(half_h);
-            let base_r = if s.corner_radius > 0.0 {
-                s.corner_radius
-            } else if s.shape == StageShape::Rounded {
-                (max_r * 0.35).min(4.0)
-            } else if s.shape == StageShape::Arc {
-                max_r * 0.85
-            } else {
-                0.0
-            };
-            let corner_radii = [
-                s.corner_radii.get(0).copied().unwrap_or(base_r).clamp(0.0, max_r),
-                s.corner_radii.get(1).copied().unwrap_or(base_r).clamp(0.0, max_r),
-                s.corner_radii.get(2).copied().unwrap_or(base_r).clamp(0.0, max_r),
-                s.corner_radii.get(3).copied().unwrap_or(base_r).clamp(0.0, max_r),
-            ];
-            let obb = OrientedBox {
-                cx,
-                cy,
-                half_w,
-                half_h,
-                cos_r: s.rotation.cos(),
-                sin_r: s.rotation.sin(),
-                corner_radii,
-            };
-            stage_boxes.push(obb);
-
-            let bound_r = (half_w * half_w + half_h * half_h).sqrt();
-            let min_c = (((cx - bound_r - origin_x) / cell_size).floor().max(0.0) as usize).min(cols - 1);
-            let max_c = (((cx + bound_r - origin_x) / cell_size).ceil().max(0.0) as usize).min(cols);
-            let min_r = (((cy - bound_r - origin_y) / cell_size).floor().max(0.0) as usize).min(rows - 1);
-            let max_r_idx = (((cy + bound_r - origin_y) / cell_size).ceil().max(0.0) as usize).min(rows);
+            let obs = StageObstacle::from_stage(s);
+            let (b_min_x, b_max_x, b_min_y, b_max_y) = obs.bounds();
+            let min_c = (((b_min_x - stage_clearance_pad - origin_x) / cell_size).floor().max(0.0) as usize).min(cols - 1);
+            let max_c = (((b_max_x + stage_clearance_pad - origin_x) / cell_size).ceil().max(0.0) as usize).min(cols);
+            let min_r = (((b_min_y - stage_clearance_pad - origin_y) / cell_size).floor().max(0.0) as usize).min(rows - 1);
+            let max_r_idx = (((b_max_y + stage_clearance_pad - origin_y) / cell_size).ceil().max(0.0) as usize).min(rows);
             for r in min_r..max_r_idx {
                 let wy = origin_y + (r as f32 + 0.5) * cell_size;
                 for c in min_c..max_c {
                     let wx = origin_x + (c as f32 + 0.5) * cell_size;
-                    let dx = wx - cx;
-                    let dy = wy - cy;
-                    let lx = dx * obb.cos_r + dy * obb.sin_r;
-                    let ly = -dx * obb.sin_r + dy * obb.cos_r;
-                    if obb.contains_local(lx, ly) {
+                    if obs.contains_world_padded(wx, wy, stage_clearance_pad) {
                         blocked[r * cols + c] = true;
                     }
                 }
             }
+            stage_boxes.push(obs);
         }
 
         // Rasterize fences as solid lines; Queue / VIP Queue edges act as passable filtering gates!
@@ -439,43 +564,115 @@ impl NavGrid {
             resolve_seg_list(&self.land_border_segments);
         }
 
-        // Oriented (rotated) stage boxes with smooth rounded-corner collision
-        for obb in &self.stage_boxes {
-            let dx = pos.x - obb.cx;
-            let dy = pos.y - obb.cy;
-            let mut lx = dx * obb.cos_r + dy * obb.sin_r;
-            let mut ly = -dx * obb.sin_r + dy * obb.cos_r;
+        // Stage obstacles (exact RoundedBox + Amphitheater Arch / Octagon / Custom Polygons)
+        // Run up to 2 passes if contact occurs so agents squeezed between two objects stay strictly outside both!
+        for pass in 0..2 {
+            let mut hit_stage = false;
+            for obs in &self.stage_boxes {
+                match obs {
+                    StageObstacle::RoundedBox(obb) => {
+                        let dx = pos.x - obb.cx;
+                        let dy = pos.y - obb.cy;
+                        let mut lx = dx * obb.cos_r + dy * obb.sin_r;
+                        let mut ly = -dx * obb.sin_r + dy * obb.cos_r;
 
-            let cr = obb.corner_radius_at(lx, ly);
-            let iw = (obb.half_w - cr).max(0.0);
-            let ih = (obb.half_h - cr).max(0.0);
-            let clamped_x = lx.clamp(-iw, iw);
-            let clamped_y = ly.clamp(-ih, ih);
-            let diff_x = lx - clamped_x;
-            let diff_y = ly - clamped_y;
-            let dist_sq = diff_x * diff_x + diff_y * diff_y;
-            let min_dist = cr + radius;
+                        let cr = obb.corner_radius_at(lx, ly);
+                        let iw = (obb.half_w - cr).max(0.0);
+                        let ih = (obb.half_h - cr).max(0.0);
+                        let clamped_x = lx.clamp(-iw, iw);
+                        let clamped_y = ly.clamp(-ih, ih);
+                        let diff_x = lx - clamped_x;
+                        let diff_y = ly - clamped_y;
+                        let dist_sq = diff_x * diff_x + diff_y * diff_y;
+                        let min_dist = cr + radius;
 
-            if dist_sq < min_dist * min_dist {
-                if dist_sq > 1e-6 {
-                    let dist = dist_sq.sqrt();
-                    let overlap = min_dist - dist;
-                    lx += (diff_x / dist) * overlap;
-                    ly += (diff_y / dist) * overlap;
-                    contact_pressure += overlap;
-                } else {
-                    let pen_x = obb.half_w - lx.abs();
-                    let pen_y = obb.half_h - ly.abs();
-                    if pen_x < pen_y {
-                        lx = if lx >= 0.0 { obb.half_w + radius } else { -obb.half_w - radius };
-                    } else {
-                        ly = if ly >= 0.0 { obb.half_h + radius } else { -obb.half_h - radius };
+                        if dist_sq < min_dist * min_dist {
+                            hit_stage = true;
+                            if dist_sq > 1e-6 {
+                                let dist = dist_sq.sqrt();
+                                let overlap = min_dist - dist;
+                                lx += (diff_x / dist) * overlap;
+                                ly += (diff_y / dist) * overlap;
+                                contact_pressure += overlap;
+                            } else {
+                                let pen_x = obb.half_w - lx.abs();
+                                let pen_y = obb.half_h - ly.abs();
+                                if pen_x < pen_y {
+                                    lx = if lx >= 0.0 { obb.half_w + radius } else { -obb.half_w - radius };
+                                } else {
+                                    ly = if ly >= 0.0 { obb.half_h + radius } else { -obb.half_h - radius };
+                                }
+                                contact_pressure += radius;
+                            }
+                            pos.x = obb.cx + lx * obb.cos_r - ly * obb.sin_r;
+                            pos.y = obb.cy + lx * obb.sin_r + ly * obb.cos_r;
+                        }
                     }
-                    contact_pressure += radius;
+                    StageObstacle::Polygon {
+                        pts,
+                        min_x,
+                        max_x,
+                        min_y,
+                        max_y,
+                    } => {
+                        if pos.x < *min_x - radius
+                            || pos.x > *max_x + radius
+                            || pos.y < *min_y - radius
+                            || pos.y > *max_y + radius
+                        {
+                            continue;
+                        }
+                        let inside = point_in_polygon(pos.x, pos.y, pts);
+                        let mut best_dist = f32::INFINITY;
+                        let mut best_closest = *pos;
+                        let mut best_seg_a = pts[0];
+                        let mut best_seg_b = pts[1];
+                        for i in 0..pts.len() {
+                            let a = pts[i];
+                            let b = pts[(i + 1) % pts.len()];
+                            let c = closest_point_on_segment(*pos, a, b);
+                            let d = (pos.x - c.x).hypot(pos.y - c.y);
+                            if d < best_dist {
+                                best_dist = d;
+                                best_closest = c;
+                                best_seg_a = a;
+                                best_seg_b = b;
+                            }
+                        }
+                        if inside {
+                            hit_stage = true;
+                            let dx = best_closest.x - pos.x;
+                            let dy = best_closest.y - pos.y;
+                            let (nx, ny) = if best_dist > 1e-4 {
+                                (dx / best_dist, dy / best_dist)
+                            } else {
+                                let seg = Vec2::new(best_seg_b.x - best_seg_a.x, best_seg_b.y - best_seg_a.y).normalized();
+                                (-seg.y, seg.x)
+                            };
+                            let push = best_dist + radius;
+                            pos.x += nx * push;
+                            pos.y += ny * push;
+                            contact_pressure += push;
+                        } else if best_dist < radius {
+                            hit_stage = true;
+                            let dx = pos.x - best_closest.x;
+                            let dy = pos.y - best_closest.y;
+                            let (nx, ny) = if best_dist > 1e-4 {
+                                (dx / best_dist, dy / best_dist)
+                            } else {
+                                let seg = Vec2::new(best_seg_b.x - best_seg_a.x, best_seg_b.y - best_seg_a.y).normalized();
+                                (-seg.y, seg.x)
+                            };
+                            let overlap = radius - best_dist;
+                            pos.x += nx * overlap;
+                            pos.y += ny * overlap;
+                            contact_pressure += overlap;
+                        }
+                    }
                 }
-                // Transform back to world coordinates
-                pos.x = obb.cx + lx * obb.cos_r - ly * obb.sin_r;
-                pos.y = obb.cy + lx * obb.sin_r + ly * obb.cos_r;
+            }
+            if !hit_stage || pass == 1 {
+                break;
             }
         }
 

@@ -1,10 +1,13 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Compass,
   Download,
+  Eye,
+  EyeOff,
   Flame,
   HelpCircle,
+  Layers,
   Maximize2,
   Pause,
   PencilRuler,
@@ -17,12 +20,14 @@ import {
 } from 'lucide-react';
 import { saveRecentProject } from '../services/recents';
 import { simClient } from '../services/simClient';
-import { useFestivalStore } from '../store/useFestivalStore';
+import { type SimLayerVisibility, useFestivalStore } from '../store/useFestivalStore';
 import type { FestivalLayout, FestivalScenario } from '../types/festival';
 import { TidewatchLogo } from './TidewatchLogo';
 
 export function TopBar() {
   const fileRef = useRef<HTMLInputElement>(null);
+  const layersMenuRef = useRef<HTMLDivElement>(null);
+  const [showLayersMenu, setShowLayersMenu] = useState(false);
   const {
     layout,
     projectName,
@@ -41,11 +46,27 @@ export function TopBar() {
     updateConfig,
     showHeatmap,
     setShowHeatmap,
+    simLayers,
+    toggleSimLayer,
+    resetSimLayers,
     showSettings,
     setShowSettings,
     setShowShortcuts,
     triggerFitView,
   } = useFestivalStore();
+
+  useEffect(() => {
+    if (!showLayersMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (layersMenuRef.current && !layersMenuRef.current.contains(e.target as Node)) {
+        setShowLayersMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [showLayersMenu]);
+
+  const hiddenLayerCount = Object.values(simLayers).filter((v) => !v).length;
 
   const isRunning = telemetry?.running ?? false;
   const isEvacuating = telemetry?.evacuating ?? false;
@@ -241,12 +262,12 @@ export function TopBar() {
             <span>Ppl</span>
             <input
               type="number"
-              min={50}
+              min={10}
               max={5000}
-              step={50}
+              step={10}
               value={layout.config.target_crowd_size}
               onChange={(e) => {
-                const val = Math.max(50, Math.min(5000, Number(e.target.value) || 50));
+                const val = Math.max(10, Math.min(5000, Number(e.target.value) || 10));
                 updateConfig({ target_crowd_size: val });
                 simClient.updateConfig({ ...layout.config, target_crowd_size: val });
               }}
@@ -283,6 +304,79 @@ export function TopBar() {
             <Flame className="w-3 h-3" />
             <span className="hidden lg:inline">Heat</span>
           </button>
+
+          {/* Simulation Visibility / Hide Layers Dropdown */}
+          <div ref={layersMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowLayersMenu((v) => !v)}
+              title="Show or hide elements in simulation view"
+              className={`px-1.5 py-0.5 rounded-sm text-[10px] font-medium flex items-center gap-1 border transition ${
+                hiddenLayerCount > 0 || showLayersMenu
+                  ? 'bg-sky-500/20 text-sky-200 border-sky-500/60'
+                  : 'bg-[#161618] text-[#a0a0a6] border-[#34343a] hover:text-white'
+              }`}
+            >
+              <Layers className="w-3 h-3" />
+              <span className="hidden lg:inline">View</span>
+              {hiddenLayerCount > 0 && (
+                <span className="px-1 rounded bg-sky-500/30 text-[9px] font-mono text-sky-100">
+                  -{hiddenLayerCount}
+                </span>
+              )}
+            </button>
+            {showLayersMenu && (
+              <div className="absolute right-0 top-full mt-1.5 w-48 rounded-md border border-[#3c3c44] bg-[#202024]/98 backdrop-blur-md shadow-2xl p-1.5 z-50">
+                <div className="flex items-center justify-between px-2 py-1 border-b border-[#323236] mb-1">
+                  <span className="text-[9px] font-mono uppercase tracking-wider text-[#8e8e93]">
+                    Simulation Layers
+                  </span>
+                  {hiddenLayerCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetSimLayers}
+                      className="text-[9.5px] text-sky-400 hover:text-sky-300 font-medium"
+                    >
+                      Show All
+                    </button>
+                  )}
+                </div>
+                {(
+                  [
+                    { key: 'crowd', label: 'Crowd' },
+                    { key: 'staff', label: 'Guards & Medics' },
+                    { key: 'zones', label: 'Ranges / Zones' },
+                    { key: 'stages', label: 'Stages' },
+                    { key: 'fences', label: 'Fences & Gates' },
+                    { key: 'roads', label: 'Roads' },
+                    { key: 'adSpots', label: 'Ad Spots' },
+                    { key: 'incidents', label: 'Alarms / Incidents' },
+                  ] as { key: keyof SimLayerVisibility; label: string }[]
+                ).map((item) => {
+                  const visible = simLayers[item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => toggleSimLayer(item.key)}
+                      className={`w-full flex items-center justify-between px-2 py-1 rounded-sm text-[11px] transition ${
+                        visible
+                          ? 'text-[#e4e4e7] hover:bg-[#2c2c32]'
+                          : 'text-[#6e6e74] hover:bg-[#2a2a30] line-through'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {visible ? (
+                        <Eye className="w-3.5 h-3.5 text-sky-400" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5 text-[#5a5a60]" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <select
             value={activeScenario}

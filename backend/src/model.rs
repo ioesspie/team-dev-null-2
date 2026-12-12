@@ -117,7 +117,20 @@ pub enum GuardMode {
 pub enum GuardRole {
     #[default]
     Security,
-    Medic,
+    /// Legacy alias + Alarm Medic: responds to alarms/injured across the grounds and brings them to a Static Medic
+    #[serde(alias = "medic")]
+    MedicAlarm,
+    /// Patrol Medic: follows patrol route and brings injured people in proximity to a Static Medic
+    MedicPatrol,
+    /// Static Medic (First-Aid Post): stays fixed and treats patients brought in one at a time
+    MedicStatic,
+}
+
+impl GuardRole {
+    #[inline]
+    pub fn is_medic(self) -> bool {
+        matches!(self, Self::MedicAlarm | Self::MedicPatrol | Self::MedicStatic)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,10 +167,28 @@ fn default_guard_queue_capacity() -> usize {
     16
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdSpotKind {
+    Ad,
+    Ferris,
+    Arcade,
+    Food,
+    Chill,
+}
+
+impl Default for AdSpotKind {
+    fn default() -> Self {
+        Self::Ad
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdSpot {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub kind: AdSpotKind,
     pub x: f32,
     pub y: f32,
     #[serde(default = "default_ad_radius")]
@@ -308,6 +339,9 @@ pub struct Road {
     pub points: Vec<Vec2>,
     #[serde(default = "default_road_width")]
     pub width: f32,
+    /// Optional per-edge width override (edge_widths[i] = width of segment points[i] -> points[i+1])
+    #[serde(default)]
+    pub edge_widths: Vec<f32>,
 }
 
 fn default_road_name() -> String {
@@ -496,6 +530,7 @@ impl FestivalLayout {
             ad_spots: vec![AdSpot {
                 id: "ad-promo".into(),
                 name: "Sponsor Chill & Free Water".into(),
+                kind: AdSpotKind::Ad,
                 x: 34.0,
                 y: 20.0,
                 radius: 24.0,
