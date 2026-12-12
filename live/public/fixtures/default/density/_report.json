@@ -1,0 +1,84 @@
+{
+  "summary": {
+    "venue": "Beach, Please! · Costinești · Nibiru",
+    "tick_count": 10,
+    "grid_shape": [
+      150,
+      200
+    ],
+    "dtype": "float32",
+    "cell_size_m": 2
+  },
+  "ticks": [
+    {
+      "tick": 6,
+      "festival_time": "20:30",
+      "total_attendance": 124356,
+      "peak_density": 3.8,
+      "file": "6.npy"
+    },
+    {
+      "tick": 10,
+      "festival_time": "20:50",
+      "total_attendance": 136638,
+      "peak_density": 4.23,
+      "file": "10.npy"
+    },
+    {
+      "tick": 14,
+      "festival_time": "21:10",
+      "total_attendance": 150293,
+      "peak_density": 4.71,
+      "file": "14.npy"
+    },
+    {
+      "tick": 17,
+      "festival_time": "21:25",
+      "total_attendance": 181113,
+      "peak_density": 6.29,
+      "file": "17.npy"
+    },
+    {
+      "tick": 18,
+      "festival_time": "21:30",
+      "total_attendance": 186262,
+      "peak_density": 6.6,
+      "file": "18.npy"
+    },
+    {
+      "tick": 19,
+      "festival_time": "21:35",
+      "total_attendance": 196733,
+      "peak_density": 6.6,
+      "file": "19.npy"
+    },
+    {
+      "tick": 20,
+      "festival_time": "21:40",
+      "total_attendance": 198477,
+      "peak_density": 6.6,
+      "file": "20.npy"
+    },
+    {
+      "tick": 22,
+      "festival_time": "21:50",
+      "total_attendance": 198477,
+      "peak_density": 6.6,
+      "file": "22.npy"
+    },
+    {
+      "tick": 26,
+      "festival_time": "22:10",
+      "total_attendance": 175722,
+      "peak_density": 6.45,
+      "file": "26.npy"
+    },
+    {
+      "tick": 30,
+      "festival_time": "22:30",
+      "total_attendance": 140562,
+      "peak_density": 4.47,
+      "file": "30.npy"
+    }
+  ]
+}
