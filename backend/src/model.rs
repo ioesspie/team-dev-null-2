@@ -169,6 +169,7 @@ pub enum GateKind {
     Entrance,
     VipEntrance,
     Exit,
+    Queue,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

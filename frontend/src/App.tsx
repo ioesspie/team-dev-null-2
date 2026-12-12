@@ -349,6 +349,9 @@ export default function App() {
         case 'o':
           store.setActiveTool('gate_exit');
           break;
+        case 'q':
+          store.setActiveTool('gate_queue');
+          break;
         case 'delete':
         case 'backspace':
           if (store.selectedEdge) {

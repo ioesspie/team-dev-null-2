@@ -255,4 +255,39 @@ mod tests {
         assert!(exploring_count > 50, "expected exploring agents, got {exploring_count}");
         assert!(engine.telemetry().exploration_mode, "telemetry should report exploration_mode=true");
     }
+
+    #[test]
+    fn queue_gate_meters_crowd_one_at_a_time() {
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.config.target_crowd_size = 200;
+        layout.gates.push(crate::model::Gate {
+            id: "q-1".into(),
+            name: "Single-File Queue".into(),
+            kind: crate::model::GateKind::Queue,
+            x: 30.0,
+            y: 40.0,
+            width: 6.0,
+            rotation: 0.0,
+            spawn_rate: 1.25,
+        });
+
+        let mut engine = SimEngine::with_seed(layout, 77);
+        let mut saw_checkpoint_queue = false;
+        let mut saw_passed_through = false;
+        for _ in 0..700 {
+            engine.step(1.0 / 30.0);
+            if engine
+                .agents
+                .iter()
+                .any(|a| matches!(a.goal, crate::sim::engine::AgentGoal::CheckpointQueue(_)))
+            {
+                saw_checkpoint_queue = true;
+            }
+            if engine.agents.iter().any(|a| a.queue_cooldown > 0.0) {
+                saw_passed_through = true;
+            }
+        }
+        assert!(saw_checkpoint_queue, "expected agents to line up at single-file queue gate");
+        assert!(saw_passed_through, "expected agents to be admitted one at a time through queue gate");
+    }
 }

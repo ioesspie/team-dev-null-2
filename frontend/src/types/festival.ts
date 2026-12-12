@@ -59,7 +59,7 @@ export interface AdSpot {
   active: boolean;
 }
 
-export type GateKind = 'entrance' | 'vip_entrance' | 'exit';
+export type GateKind = 'entrance' | 'vip_entrance' | 'exit' | 'queue';
 
 export interface Gate {
   id: string;
@@ -178,6 +178,7 @@ export type EditorTool =
   | 'ad_spot'
   | 'gate_entrance'
   | 'gate_vip'
-  | 'gate_exit';
+  | 'gate_exit'
+  | 'gate_queue';
 
 export type ColorMode = 'status' | 'personality';

@@ -640,7 +640,11 @@ export function BlueprintCanvas() {
     origLayout: FestivalLayout;
   } | null>(null);
   const marqueeRef = useRef<{ start: Vec2; current: Vec2; additive: boolean } | null>(null);
-  const draggingFenceVertexRef = useRef<{ fenceId: string; vertexIdx: number } | null>(null);
+  const draggingFenceVertexRef = useRef<{
+    fenceId: string;
+    vertexIdx: number;
+    linked: { fenceId: string; vertexIdx: number }[];
+  } | null>(null);
   const draggingEdgeRef = useRef<{
     fenceId: string;
     edgeIndex: number;
@@ -663,6 +667,13 @@ export function BlueprintCanvas() {
   const hoverWorldRef = useRef<Vec2 | null>(null);
   const osnapPointRef = useRef<Vec2 | null>(null);
   const hoverEdgeRef = useRef<{ fenceId: string; edgeIndex: number } | null>(null);
+  const hoverNodeRef = useRef<{
+    kind: 'fence' | 'land' | 'stage';
+    entityId: string;
+    vertexIdx: number;
+    x: number;
+    y: number;
+  } | null>(null);
 
   const [cursorMeters, setCursorMeters] = useState<Vec2 | null>(null);
   const [draftCount, setDraftCount] = useState(0);
@@ -875,11 +886,17 @@ export function BlueprintCanvas() {
         }
       } else if (e.key === 'Escape') {
         if (useFestivalStore.getState().editingRouteGuardId) {
+          e.stopImmediatePropagation();
           useFestivalStore.getState().setEditingRouteGuardId(null);
           return;
         }
         if (fenceDraftRef.current.length > 0 || landDraftRef.current.length > 0) {
-          commitActiveDraft(true);
+          e.stopImmediatePropagation();
+          fenceDraftRef.current = [];
+          appendFenceTargetRef.current = null;
+          landDraftRef.current = [];
+          setDraftCount(0);
+          return;
         }
       }
       if (e.key === '+' || e.key === '=') {
@@ -891,10 +908,10 @@ export function BlueprintCanvas() {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') spaceHeldRef.current = false;
     };
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp);
     };
   }, []);
@@ -1287,10 +1304,14 @@ export function BlueprintCanvas() {
         const singleSelected = selectedId === g.id;
         const rPx = g.radius * scale;
 
-        // Custom Patrol Route Path (for moving guards with waypoints, or while actively drawing)
+        // Custom Patrol Route Path (only visible when this guard is selected or actively drawing its route)
         const patrolRoute = g.patrol_route ?? [];
         const isEditingThisRoute = mode === 'edit' && store.editingRouteGuardId === g.id;
-        if ((g.mobile ?? true) && (patrolRoute.length > 0 || isEditingThisRoute)) {
+        if (
+          (g.mobile ?? true) &&
+          (selected || isEditingThisRoute) &&
+          (patrolRoute.length > 0 || isEditingThisRoute)
+        ) {
           const allPts: Vec2[] = [{ x: g.x, y: g.y }, ...patrolRoute];
           if (allPts.length >= 2) {
             ctx.beginPath();
@@ -1591,30 +1612,14 @@ export function BlueprintCanvas() {
         // Handles when single-selected in Modify Mode
         if (singleSelected && isModifyMode) {
           if (customPx) {
-            // Custom multi-edge polygon: draggable vertices + midpoint '+' handles to add extra edges!
+            // Custom multi-edge polygon: draggable vertices
             for (let i = 0; i < customPx.length; i++) {
               const a = customPx[i];
-              const b = customPx[(i + 1) % customPx.length];
               ctx.fillStyle = '#ffffff';
               ctx.fillRect(a.x - 4, a.y - 4, 8, 8);
               ctx.strokeStyle = '#3f3f46';
               ctx.lineWidth = 1.5;
               ctx.strokeRect(a.x - 4, a.y - 4, 8, 8);
-
-              const mx = (a.x + b.x) / 2;
-              const my = (a.y + b.y) / 2;
-              ctx.beginPath();
-              ctx.arc(mx, my, 4.5, 0, Math.PI * 2);
-              ctx.fillStyle = '#252526';
-              ctx.fill();
-              ctx.strokeStyle = '#a5b4fc';
-              ctx.lineWidth = 1.3;
-              ctx.stroke();
-              ctx.fillStyle = '#e0e7ff';
-              ctx.font = '700 9px Inter, sans-serif';
-              ctx.textAlign = 'center';
-              ctx.fillText('+', mx, my + 3);
-              ctx.textAlign = 'start';
             }
           } else {
             const corners = [
@@ -1683,22 +1688,26 @@ export function BlueprintCanvas() {
         const halfH = Math.max(8, (g.width * scale) / 2);
         const barW = Math.max(5, scale * 0.7);
         const accent =
-          g.kind === 'vip_entrance'
-            ? '#eab308'
-            : g.kind === 'entrance'
-              ? '#a3e635'
-              : '#fb7185';
+          g.kind === 'queue'
+            ? '#a855f7'
+            : g.kind === 'vip_entrance'
+              ? '#eab308'
+              : g.kind === 'entrance'
+                ? '#a3e635'
+                : '#fb7185';
 
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(-rot);
 
         ctx.fillStyle =
-          g.kind === 'vip_entrance'
-            ? 'rgba(234, 179, 8, 0.22)'
-            : g.kind === 'entrance'
-              ? 'rgba(163, 230, 53, 0.14)'
-              : 'rgba(251, 113, 133, 0.14)';
+          g.kind === 'queue'
+            ? 'rgba(168, 85, 247, 0.2)'
+            : g.kind === 'vip_entrance'
+              ? 'rgba(234, 179, 8, 0.22)'
+              : g.kind === 'entrance'
+                ? 'rgba(163, 230, 53, 0.14)'
+                : 'rgba(251, 113, 133, 0.14)';
         ctx.fillRect(-barW, -halfH, barW * 2, halfH * 2);
 
         ctx.fillStyle = selected ? '#ffffff' : accent;
@@ -1713,6 +1722,28 @@ export function BlueprintCanvas() {
         ctx.lineTo(0, halfH);
         ctx.stroke();
         ctx.setLineDash([]);
+
+        // Single-file turnstile chute indicator & pass-through arrow for Queue Gates
+        if (g.kind === 'queue') {
+          const chuteLen = Math.max(14, scale * 2.4);
+          ctx.beginPath();
+          ctx.strokeStyle = selected ? '#ffffff' : '#c084fc';
+          ctx.lineWidth = 1.4;
+          ctx.moveTo(-chuteLen, -3);
+          ctx.lineTo(chuteLen * 0.45, -3);
+          ctx.moveTo(-chuteLen, 3);
+          ctx.lineTo(chuteLen * 0.45, 3);
+          ctx.stroke();
+
+          // Arrow pointing in pass-through direction (+X)
+          ctx.beginPath();
+          ctx.moveTo(chuteLen * 0.45 + 6, 0);
+          ctx.lineTo(chuteLen * 0.45 - 1, -4);
+          ctx.lineTo(chuteLen * 0.45 - 1, 4);
+          ctx.closePath();
+          ctx.fillStyle = selected ? '#ffffff' : '#c084fc';
+          ctx.fill();
+        }
 
         if (singleSelected && isModifyMode) {
           // Width handle on bottom pillar
@@ -1750,7 +1781,9 @@ export function BlueprintCanvas() {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
-          `${g.kind === 'vip_entrance' ? 'VIP IN' : g.kind === 'entrance' ? 'IN' : 'EXIT'} ${g.width}m`,
+          g.kind === 'queue'
+            ? 'QUEUE 1×1'
+            : `${g.kind === 'vip_entrance' ? 'VIP IN' : g.kind === 'entrance' ? 'IN' : 'EXIT'} ${g.width}m`,
           0,
           0,
         );
@@ -1803,11 +1836,12 @@ export function BlueprintCanvas() {
           ctx.lineWidth = isSelectedEdge ? 4 : selected ? 3 : isVipFence ? 2.6 : 2.2;
           ctx.stroke();
 
-          // Architectural fence post tick marks every ~4m
+          // Architectural fence post tick marks every ~4m (strictly perpendicular in screen space)
           const segLen = Math.hypot(b.x - a.x, b.y - a.y);
-          if (segLen > 1 && scale >= 4) {
-            const nx = -(b.y - a.y) / segLen;
-            const ny = (b.x - a.x) / segLen;
+          const screenLen = Math.hypot(bx - ax, by - ay);
+          if (segLen > 1 && screenLen > 1 && scale >= 4) {
+            const nx = -(by - ay) / screenLen;
+            const ny = (bx - ax) / screenLen;
             const ticks = Math.floor(segLen / 4);
             ctx.beginPath();
             ctx.strokeStyle = isSelectedEdge
@@ -1829,21 +1863,42 @@ export function BlueprintCanvas() {
             ctx.stroke();
           }
 
-          // Midpoint '+' handle on the selected edge in Modify Mode
-          if (isSelectedEdge && isModifyMode) {
+          // Midpoint '+' split handle on hovered or selected fence edge in Edit Mode
+          const isHoveredEdge =
+            isModifyMode &&
+            hoverEdgeRef.current != null &&
+            hoverEdgeRef.current.fenceId === f.id &&
+            hoverEdgeRef.current.edgeIndex === i;
+          if ((isSelectedEdge || isHoveredEdge) && isModifyMode) {
             const mx = (ax + bx) / 2;
             const my = (ay + by) / 2;
+            const nearMid =
+              hoverScreenRef.current != null &&
+              Math.hypot(hoverScreenRef.current.x - mx, hoverScreenRef.current.y - my) <= 9;
+            const r = nearMid ? 5.5 : isSelectedEdge ? 4.8 : 4.2;
             ctx.beginPath();
-            ctx.arc(mx, my, 5, 0, Math.PI * 2);
-            ctx.fillStyle = '#252526';
+            ctx.arc(mx, my, r, 0, Math.PI * 2);
+            ctx.fillStyle = nearMid
+              ? 'rgba(14, 116, 144, 0.92)'
+              : isSelectedEdge
+                ? 'rgba(37, 37, 38, 0.9)'
+                : 'rgba(24, 24, 27, 0.65)';
             ctx.fill();
-            ctx.strokeStyle = '#38bdf8';
-            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = nearMid
+              ? '#38bdf8'
+              : isSelectedEdge
+                ? 'rgba(56, 189, 248, 0.85)'
+                : 'rgba(148, 163, 184, 0.5)';
+            ctx.lineWidth = nearMid ? 1.5 : 1.1;
             ctx.stroke();
-            ctx.fillStyle = '#e0f2fe';
-            ctx.font = '700 10px Inter, sans-serif';
+            ctx.fillStyle = nearMid
+              ? '#f0f9ff'
+              : isSelectedEdge
+                ? '#e0f2fe'
+                : 'rgba(226, 232, 240, 0.78)';
+            ctx.font = '600 9px Inter, sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillText('+', mx, my + 3.5);
+            ctx.fillText('+', mx, my + 3);
             ctx.textAlign = 'start';
           }
         }
@@ -2305,6 +2360,26 @@ export function BlueprintCanvas() {
         }
       }
 
+      // Subtle hover highlight when hovering over any editable node (fence, land, or custom stage vertex)
+      if (mode === 'edit' && hoverNodeRef.current) {
+        const hn = hoverNodeRef.current;
+        const hx = offsetX + hn.x * scale;
+        const hy = offsetY - hn.y * scale;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 9, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(hx, hy, 6, 0, Math.PI * 2);
+        ctx.strokeStyle = '#7dd3fc';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(hx, hy, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      }
+
       // Highlight selected nodes and any edges connecting selected nodes in Edit Mode
       if (mode === 'edit' && selectedNodesRef.current.length > 0) {
         const selectedNodeKeys = new Set(
@@ -2333,14 +2408,32 @@ export function BlueprintCanvas() {
           ctx.restore();
         };
 
-        // 1. Highlight edges between selected fence nodes
+        // 1. Highlight edges between selected fence nodes + midpoint '+' split icon
         for (const f of layout.fences) {
           for (let i = 0; i < f.points.length - 1; i++) {
             if (
               selectedNodeKeys.has(`fence:${f.id}:${i}`) &&
               selectedNodeKeys.has(`fence:${f.id}:${i + 1}`)
             ) {
-              drawHighlightedEdge(f.points[i], f.points[i + 1]);
+              const a = f.points[i];
+              const b = f.points[i + 1];
+              drawHighlightedEdge(a, b);
+              if (isModifyMode) {
+                const mx = offsetX + ((a.x + b.x) / 2) * scale;
+                const my = offsetY - ((a.y + b.y) / 2) * scale;
+                ctx.beginPath();
+                ctx.arc(mx, my, 5.5, 0, Math.PI * 2);
+                ctx.fillStyle = '#18181b';
+                ctx.fill();
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                ctx.fillStyle = '#e0f2fe';
+                ctx.font = '700 10px Inter, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('+', mx, my + 3.5);
+                ctx.textAlign = 'start';
+              }
             }
           }
         }
@@ -2463,7 +2556,8 @@ export function BlueprintCanvas() {
         activeTool === 'ad_spot' ||
         activeTool === 'gate_entrance' ||
         activeTool === 'gate_vip' ||
-        activeTool === 'gate_exit';
+        activeTool === 'gate_exit' ||
+        activeTool === 'gate_queue';
 
       if (
         mode === 'edit' &&
@@ -2612,7 +2706,7 @@ export function BlueprintCanvas() {
     const sitePt = clientToWorld(e.clientX, e.clientY, { snap: true, clampSite: false });
     const edgeTol = Math.max(1.4, 9 / viewRef.current.scale);
 
-    // Simulate Mode: click an Advertised Spot to toggle it live
+    // Simulate Mode: click an Advertised Spot to toggle it live, or click a Guard to show/hide its patrol route
     if (store.mode === 'simulate') {
       for (const ad of store.layout.ad_spots) {
         if (Math.hypot(rawPt.x - ad.x, rawPt.y - ad.y) <= Math.max(4, ad.radius * 0.35)) {
@@ -2622,6 +2716,21 @@ export function BlueprintCanvas() {
           return;
         }
       }
+      const frame = simClient.latestFrame;
+      for (let gi = 0; gi < store.layout.guards.length; gi++) {
+        const g = store.layout.guards[gi];
+        const gx =
+          frame && frame.guardPositions.length >= (gi + 1) * 2 ? frame.guardPositions[gi * 2] : g.x;
+        const gy =
+          frame && frame.guardPositions.length >= (gi + 1) * 2
+            ? frame.guardPositions[gi * 2 + 1]
+            : g.y;
+        if (Math.hypot(rawPt.x - gx, rawPt.y - gy) <= Math.max(3, 14 / viewRef.current.scale)) {
+          store.setSelectedId(store.selectedId === g.id ? null : g.id);
+          return;
+        }
+      }
+      store.setSelectedId(null);
       return;
     }
 
@@ -2649,6 +2758,26 @@ export function BlueprintCanvas() {
       }
     }
 
+    const startFenceVertexDrag = (fenceId: string, vertexIdx: number) => {
+      const latestLayout = useFestivalStore.getState().layout;
+      const baseFence = latestLayout.fences.find((f) => f.id === fenceId);
+      const basePt = baseFence?.points[vertexIdx];
+      const linked: { fenceId: string; vertexIdx: number }[] = [];
+      if (basePt) {
+        for (const f of latestLayout.fences) {
+          for (let idx = 0; idx < f.points.length; idx++) {
+            if (Math.hypot(f.points[idx].x - basePt.x, f.points[idx].y - basePt.y) <= 0.15) {
+              linked.push({ fenceId: f.id, vertexIdx: idx });
+            }
+          }
+        }
+      }
+      if (linked.length === 0) {
+        linked.push({ fenceId, vertexIdx });
+      }
+      draggingFenceVertexRef.current = { fenceId, vertexIdx, linked };
+    };
+
     const isCtrl = e.ctrlKey || e.metaKey;
     const dedupeNodes = (
       nodes: { kind: 'fence' | 'land' | 'stage'; entityId: string; vertexIdx: number }[],
@@ -2661,18 +2790,50 @@ export function BlueprintCanvas() {
         return true;
       });
     };
+    const collectConnectedFenceIds = (startId: string): string[] => {
+      const visited = new Set<string>([startId]);
+      const queue = [startId];
+      while (queue.length > 0) {
+        const curId = queue.shift()!;
+        const cur = store.layout.fences.find((f) => f.id === curId);
+        if (!cur) continue;
+        for (const other of store.layout.fences) {
+          if (visited.has(other.id)) continue;
+          let touches = false;
+          for (const a of cur.points) {
+            for (const b of other.points) {
+              if (Math.hypot(a.x - b.x, a.y - b.y) <= 0.25) {
+                touches = true;
+                break;
+              }
+            }
+            if (touches) break;
+          }
+          if (touches) {
+            visited.add(other.id);
+            queue.push(other.id);
+          }
+        }
+      }
+      return Array.from(visited);
+    };
     const selectWholeFence = (fenceId: string, additive: boolean) => {
+      const componentIds = collectConnectedFenceIds(fenceId);
+      const compSet = new Set(componentIds);
       if (additive) {
-        // Remove any individual nodes of this fence so it isn't selected twice
         selectedNodesRef.current = selectedNodesRef.current.filter(
-          (n) => !(n.kind === 'fence' && n.entityId === fenceId),
+          (n) => !(n.kind === 'fence' && compSet.has(n.entityId)),
         );
         setSelectedNodesCount(selectedNodesRef.current.length);
-        store.toggleSelectedId(fenceId);
+        const allSelected = componentIds.every((id) => store.selectedIds.includes(id));
+        const nextIds = allSelected
+          ? store.selectedIds.filter((id) => !compSet.has(id))
+          : [...store.selectedIds, ...componentIds];
+        store.setSelectedIds(nextIds);
       } else {
         selectedNodesRef.current = [];
         setSelectedNodesCount(0);
-        store.setSelectedId(fenceId);
+        store.setSelectedIds(componentIds);
       }
     };
     const toggleFenceEdgeNodes = (fenceId: string, edgeIndex: number) => {
@@ -2713,11 +2874,12 @@ export function BlueprintCanvas() {
         // Unified Edit Mode: select, move on X/Y/XY gizmo, rotate, resize, reshape vertices & edges
         const handleTol = Math.max(1.4, 10 / viewRef.current.scale);
 
-        // Ctrl+Click on any fence node or fence edge selects the whole fence component
+        // Ctrl+Click on any node or fence edge selects the whole connected component
         if (isCtrl) {
+          const ctrlNodeTol = Math.max(handleTol, 14 / viewRef.current.scale);
           for (const fn of store.layout.fences) {
             for (let i = 0; i < fn.points.length; i++) {
-              if (Math.hypot(rawPt.x - fn.points[i].x, rawPt.y - fn.points[i].y) <= handleTol) {
+              if (Math.hypot(rawPt.x - fn.points[i].x, rawPt.y - fn.points[i].y) <= ctrlNodeTol) {
                 selectWholeFence(fn.id, e.shiftKey);
                 return;
               }
@@ -2727,6 +2889,37 @@ export function BlueprintCanvas() {
           if (ctrlEdgeHit) {
             selectWholeFence(ctrlEdgeHit.fenceId, e.shiftKey);
             return;
+          }
+          for (const land of getLandPolys(store.layout)) {
+            for (let i = 0; i < land.points.length; i++) {
+              if (Math.hypot(rawPt.x - land.points[i].x, rawPt.y - land.points[i].y) <= ctrlNodeTol) {
+                selectedNodesRef.current = [];
+                setSelectedNodesCount(0);
+                store.setSelectedId(land.id);
+                return;
+              }
+            }
+          }
+          for (const s of store.layout.stages) {
+            if (!s.custom_points || s.custom_points.length < 3) continue;
+            const cx = s.x + s.width / 2;
+            const cy = s.y + s.height / 2;
+            const rot = s.rotation ?? 0;
+            for (let i = 0; i < s.custom_points.length; i++) {
+              const wp = rotatePoint(
+                cx + s.custom_points[i].x,
+                cy + s.custom_points[i].y,
+                cx,
+                cy,
+                rot,
+              );
+              if (Math.hypot(rawPt.x - wp.x, rawPt.y - wp.y) <= ctrlNodeTol) {
+                selectedNodesRef.current = [];
+                setSelectedNodesCount(0);
+                store.setSelectedId(s.id);
+                return;
+              }
+            }
           }
         }
 
@@ -2802,14 +2995,20 @@ export function BlueprintCanvas() {
           return;
         }
 
-        // If user already has multi-selected nodes, clicking any of them drags ALL selected nodes together!
-        if (selectedNodesRef.current.length > 0) {
+        // If user already has multi-selected nodes (>1), clicking any of them drags ALL selected nodes together!
+        if (selectedNodesRef.current.length > 1) {
+          const lands = getLandPolys(store.layout);
           for (const node of selectedNodesRef.current) {
             let wx: number | null = null;
             let wy: number | null = null;
-            if (node.kind === 'land' && store.layout.site_boundary[node.vertexIdx]) {
-              wx = store.layout.site_boundary[node.vertexIdx].x;
-              wy = store.layout.site_boundary[node.vertexIdx].y;
+            if (node.kind === 'land') {
+              const land = lands.find(
+                (l) => l.id === node.entityId || (node.entityId === '__site_boundary__' && l === lands[0]),
+              );
+              if (land && land.points[node.vertexIdx]) {
+                wx = land.points[node.vertexIdx].x;
+                wy = land.points[node.vertexIdx].y;
+              }
             } else if (node.kind === 'fence') {
               const f = store.layout.fences.find((x) => x.id === node.entityId);
               if (f && f.points[node.vertexIdx]) {
@@ -2871,25 +3070,6 @@ export function BlueprintCanvas() {
             for (let i = 0; i < cpts.length; i++) {
               if (Math.hypot(localPt.x - (cx + cpts[i].x), localPt.y - (cy + cpts[i].y)) <= handleTol) {
                 draggingStageVertexRef.current = { stageId: selStage.id, vertexIdx: i };
-                return;
-              }
-            }
-            for (let i = 0; i < cpts.length; i++) {
-              const a = cpts[i];
-              const b = cpts[(i + 1) % cpts.length];
-              const mx = cx + (a.x + b.x) / 2;
-              const my = cy + (a.y + b.y) / 2;
-              if (Math.hypot(localPt.x - mx, localPt.y - my) <= handleTol) {
-                const nextPts = [...cpts];
-                nextPts.splice(i + 1, 0, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-                const prevRadii = selStage.corner_radii ?? cpts.map(() => selStage.corner_radius ?? 0);
-                const nextRadii = [...prevRadii];
-                nextRadii.splice(i + 1, 0, selStage.corner_radius ?? 0);
-                store.updateStage(selStage.id, {
-                  custom_points: nextPts,
-                  corner_radii: nextRadii,
-                });
-                draggingStageVertexRef.current = { stageId: selStage.id, vertexIdx: i + 1 };
                 return;
               }
             }
@@ -3010,25 +3190,30 @@ export function BlueprintCanvas() {
                 : { x: mx, y: my };
               nextPoly.splice(i + 1, 0, inserted);
               store.updateLand(selLandParcel.id, { points: nextPoly }, true);
+              selectedNodesRef.current = [
+                { kind: 'land', entityId: selLandParcel.id, vertexIdx: i + 1 },
+              ];
+              setSelectedNodesCount(1);
               draggingLandVertexRef.current = { landId: selLandParcel.id, vertexIdx: i + 1 };
               return;
             }
           }
         }
 
-        // 0f. Selected Fence Edge vertex & midpoint '+' handles
-        if (store.selectedEdge) {
-          const ef = store.layout.fences.find((f) => f.id === store.selectedEdge!.fenceId);
-          const ei = store.selectedEdge.edgeIndex;
+        // 0f. Hovered or Selected Fence Edge vertex & midpoint '+' split handle
+        const activeEdgeTarget = store.selectedEdge ?? hoverEdgeRef.current;
+        if (activeEdgeTarget) {
+          const ef = store.layout.fences.find((f) => f.id === activeEdgeTarget.fenceId);
+          const ei = activeEdgeTarget.edgeIndex;
           if (ef && ef.points[ei] && ef.points[ei + 1]) {
             const a = ef.points[ei];
             const b = ef.points[ei + 1];
-            if (Math.hypot(rawPt.x - a.x, rawPt.y - a.y) <= handleTol) {
-              draggingFenceVertexRef.current = { fenceId: ef.id, vertexIdx: ei };
+            if (store.selectedEdge && Math.hypot(rawPt.x - a.x, rawPt.y - a.y) <= handleTol) {
+              startFenceVertexDrag(ef.id, ei);
               return;
             }
-            if (Math.hypot(rawPt.x - b.x, rawPt.y - b.y) <= handleTol) {
-              draggingFenceVertexRef.current = { fenceId: ef.id, vertexIdx: ei + 1 };
+            if (store.selectedEdge && Math.hypot(rawPt.x - b.x, rawPt.y - b.y) <= handleTol) {
+              startFenceVertexDrag(ef.id, ei + 1);
               return;
             }
             const mx = (a.x + b.x) / 2;
@@ -3040,8 +3225,71 @@ export function BlueprintCanvas() {
                 : { x: mx, y: my };
               nextPts.splice(ei + 1, 0, inserted);
               store.updateFence(ef.id, nextPts);
-              draggingFenceVertexRef.current = { fenceId: ef.id, vertexIdx: ei + 1 };
+              store.setSelectedEdge(null);
+              selectedNodesRef.current = [
+                { kind: 'fence', entityId: ef.id, vertexIdx: ei + 1 },
+              ];
+              setSelectedNodesCount(1);
+              startFenceVertexDrag(ef.id, ei + 1);
               return;
+            }
+          }
+        }
+
+        // 0g. Whole-selected Fence midpoint '+' handles (splits edge without selecting neighbor nodes)
+        const selFence = store.layout.fences.find((f) => f.id === store.selectedId);
+        if (selFence) {
+          for (let ei = 0; ei < selFence.points.length - 1; ei++) {
+            const a = selFence.points[ei];
+            const b = selFence.points[ei + 1];
+            const mx = (a.x + b.x) / 2;
+            const my = (a.y + b.y) / 2;
+            if (Math.hypot(rawPt.x - mx, rawPt.y - my) <= handleTol) {
+              const nextPts = [...selFence.points];
+              const inserted = store.snapToGrid
+                ? { x: Math.round(mx), y: Math.round(my) }
+                : { x: mx, y: my };
+              nextPts.splice(ei + 1, 0, inserted);
+              store.updateFence(selFence.id, nextPts);
+              store.setSelectedIds([]);
+              selectedNodesRef.current = [
+                { kind: 'fence', entityId: selFence.id, vertexIdx: ei + 1 },
+              ];
+              setSelectedNodesCount(1);
+              startFenceVertexDrag(selFence.id, ei + 1);
+              return;
+            }
+          }
+        }
+
+        // 0h. Midpoint '+' split handles on any fence edges currently highlighted via selected nodes
+        if (selectedNodesRef.current.length >= 2) {
+          const selKeys = new Set(
+            selectedNodesRef.current.map((n) => `${n.kind}:${n.entityId}:${n.vertexIdx}`),
+          );
+          for (const f of store.layout.fences) {
+            for (let ei = 0; ei < f.points.length - 1; ei++) {
+              if (!selKeys.has(`fence:${f.id}:${ei}`) || !selKeys.has(`fence:${f.id}:${ei + 1}`)) {
+                continue;
+              }
+              const a = f.points[ei];
+              const b = f.points[ei + 1];
+              const mx = (a.x + b.x) / 2;
+              const my = (a.y + b.y) / 2;
+              if (Math.hypot(rawPt.x - mx, rawPt.y - my) <= handleTol) {
+                const nextPts = [...f.points];
+                const inserted = store.snapToGrid
+                  ? { x: Math.round(mx), y: Math.round(my) }
+                  : { x: mx, y: my };
+                nextPts.splice(ei + 1, 0, inserted);
+                store.updateFence(f.id, nextPts);
+                selectedNodesRef.current = [
+                  { kind: 'fence', entityId: f.id, vertexIdx: ei + 1 },
+                ];
+                setSelectedNodesCount(1);
+                startFenceVertexDrag(f.id, ei + 1);
+                return;
+              }
             }
           }
         }
@@ -3184,7 +3432,7 @@ export function BlueprintCanvas() {
               }
               selectedNodesRef.current = [{ kind: 'fence', entityId: fn.id, vertexIdx: i }];
               setSelectedNodesCount(1);
-              draggingFenceVertexRef.current = { fenceId: fn.id, vertexIdx: i };
+              startFenceVertexDrag(fn.id, i);
               return;
             }
           }
@@ -3396,31 +3644,35 @@ export function BlueprintCanvas() {
       }
       case 'gate_entrance':
       case 'gate_vip':
-      case 'gate_exit': {
+      case 'gate_exit':
+      case 'gate_queue': {
         if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout) || pointOverlapsOtherObjects(sitePt, store.layout)) {
           return;
         }
         const kind =
-          store.activeTool === 'gate_vip'
-            ? 'vip_entrance'
-            : store.activeTool === 'gate_entrance'
-              ? 'entrance'
-              : 'exit';
+          store.activeTool === 'gate_queue'
+            ? 'queue'
+            : store.activeTool === 'gate_vip'
+              ? 'vip_entrance'
+              : store.activeTool === 'gate_entrance'
+                ? 'entrance'
+                : 'exit';
         store.addGate({
           id: uid('gate'),
           name:
-            kind === 'vip_entrance'
-              ? 'VIP Entrance'
-              : kind === 'entrance'
-                ? 'Entrance Gate'
-                : 'Exit Gate',
+            kind === 'queue'
+              ? 'Queue Gate (1-by-1)'
+              : kind === 'vip_entrance'
+                ? 'VIP Entrance'
+                : kind === 'entrance'
+                  ? 'Entrance Gate'
+                  : 'Exit Gate',
           kind,
           x: sitePt.x,
           y: sitePt.y,
-          width: kind === 'vip_entrance' ? 8 : 10,
-          spawn_rate: kind === 'entrance' ? 40 : 0,
+          width: kind === 'queue' ? 6 : kind === 'vip_entrance' ? 8 : 10,
+          spawn_rate: kind === 'queue' ? 1.25 : kind === 'entrance' ? 40 : 0,
         });
-        store.setActiveTool('select');
         break;
       }
     }
@@ -3457,7 +3709,75 @@ export function BlueprintCanvas() {
     hoverWorldRef.current = pt;
     setCursorMeters(pt);
 
-    hoverEdgeRef.current = null;
+    if (store.mode === 'edit' && store.activeTool === 'select' && !store.editingRouteGuardId) {
+      const nodeTol = Math.max(1.4, 10 / viewRef.current.scale);
+      let foundNode: {
+        kind: 'fence' | 'land' | 'stage';
+        entityId: string;
+        vertexIdx: number;
+        x: number;
+        y: number;
+      } | null = null;
+
+      // 1. Check custom stage vertices on selected stage
+      const selStage = store.layout.stages.find((s) => s.id === store.selectedId);
+      if (selStage && selStage.custom_points && selStage.custom_points.length >= 3) {
+        const cx = selStage.x + selStage.width / 2;
+        const cy = selStage.y + selStage.height / 2;
+        const rot = selStage.rotation ?? 0;
+        for (let i = 0; i < selStage.custom_points.length; i++) {
+          const wp = rotatePoint(
+            cx + selStage.custom_points[i].x,
+            cy + selStage.custom_points[i].y,
+            cx,
+            cy,
+            rot,
+          );
+          if (Math.hypot(rawPt.x - wp.x, rawPt.y - wp.y) <= nodeTol) {
+            foundNode = { kind: 'stage', entityId: selStage.id, vertexIdx: i, x: wp.x, y: wp.y };
+            break;
+          }
+        }
+      }
+
+      // 2. Check selected land parcel vertices
+      if (!foundNode) {
+        const selLand = getLandPolys(store.layout).find((l) => l.id === store.selectedId);
+        if (selLand) {
+          for (let i = 0; i < selLand.points.length; i++) {
+            const p = selLand.points[i];
+            if (Math.hypot(rawPt.x - p.x, rawPt.y - p.y) <= nodeTol) {
+              foundNode = { kind: 'land', entityId: selLand.id, vertexIdx: i, x: p.x, y: p.y };
+              break;
+            }
+          }
+        }
+      }
+
+      // 3. Check all fence vertices
+      if (!foundNode) {
+        outerFence: for (const fn of store.layout.fences) {
+          for (let i = 0; i < fn.points.length; i++) {
+            const p = fn.points[i];
+            if (Math.hypot(rawPt.x - p.x, rawPt.y - p.y) <= nodeTol) {
+              foundNode = { kind: 'fence', entityId: fn.id, vertexIdx: i, x: p.x, y: p.y };
+              break outerFence;
+            }
+          }
+        }
+      }
+
+      hoverNodeRef.current = foundNode;
+      if (foundNode) {
+        hoverEdgeRef.current = null;
+      } else {
+        const hoverTol = Math.max(1.4, 9 / viewRef.current.scale);
+        hoverEdgeRef.current = hitTestFenceEdge(store.layout, rawPt, hoverTol);
+      }
+    } else {
+      hoverNodeRef.current = null;
+      hoverEdgeRef.current = null;
+    }
 
     const eDrag = draggingEdgeRef.current;
     if (eDrag) {
@@ -3493,12 +3813,26 @@ export function BlueprintCanvas() {
         dy = Math.round(dy);
       }
       const next: FestivalLayout = JSON.parse(JSON.stringify(nodesDrag.origLayout));
+      const touchedStageIds = new Set<string>();
       for (const node of selectedNodesRef.current) {
-        if (node.kind === 'land' && next.site_boundary[node.vertexIdx]) {
-          next.site_boundary[node.vertexIdx] = {
-            x: next.site_boundary[node.vertexIdx].x + dx,
-            y: next.site_boundary[node.vertexIdx].y + dy,
-          };
+        if (node.kind === 'land') {
+          if (next.lands && next.lands.length > 0) {
+            const land = next.lands.find(
+              (l) => l.id === node.entityId || (node.entityId === '__site_boundary__' && l === next.lands![0]),
+            );
+            if (land && land.points[node.vertexIdx]) {
+              land.points[node.vertexIdx] = {
+                x: land.points[node.vertexIdx].x + dx,
+                y: land.points[node.vertexIdx].y + dy,
+              };
+            }
+            next.site_boundary = next.lands[0].points.map((p) => ({ x: p.x, y: p.y }));
+          } else if (next.site_boundary[node.vertexIdx]) {
+            next.site_boundary[node.vertexIdx] = {
+              x: next.site_boundary[node.vertexIdx].x + dx,
+              y: next.site_boundary[node.vertexIdx].y + dy,
+            };
+          }
         } else if (node.kind === 'fence') {
           const f = next.fences.find((x) => x.id === node.entityId);
           if (f && f.points[node.vertexIdx]) {
@@ -3517,7 +3851,33 @@ export function BlueprintCanvas() {
               x: s.custom_points[node.vertexIdx].x + localDelta.x,
               y: s.custom_points[node.vertexIdx].y + localDelta.y,
             };
+            touchedStageIds.add(s.id);
           }
+        }
+      }
+      // Re-center any custom stages whose vertices were dragged so other vertices stay pinned
+      for (const sid of touchedStageIds) {
+        const s = next.stages.find((x) => x.id === sid);
+        if (s && s.custom_points && s.custom_points.length >= 3) {
+          const minX = Math.min(...s.custom_points.map((p) => p.x));
+          const maxX = Math.max(...s.custom_points.map((p) => p.x));
+          const minY = Math.min(...s.custom_points.map((p) => p.y));
+          const maxY = Math.max(...s.custom_points.map((p) => p.y));
+          const midX = (minX + maxX) / 2;
+          const midY = (minY + maxY) / 2;
+          const cx = s.x + s.width / 2;
+          const cy = s.y + s.height / 2;
+          const newCenter = rotatePoint(cx + midX, cy + midY, cx, cy, s.rotation ?? 0);
+          const newW = Math.max(4, Math.round((maxX - minX) * 10) / 10);
+          const newH = Math.max(4, Math.round((maxY - minY) * 10) / 10);
+          s.x = Math.round((newCenter.x - newW / 2) * 10) / 10;
+          s.y = Math.round((newCenter.y - newH / 2) * 10) / 10;
+          s.width = newW;
+          s.height = newH;
+          s.custom_points = s.custom_points.map((p) => ({
+            x: Math.round((p.x - midX) * 10) / 10,
+            y: Math.round((p.y - midY) * 10) / 10,
+          }));
         }
       }
       store.applyLayoutSnapshot(next);
@@ -3766,10 +4126,21 @@ export function BlueprintCanvas() {
         const maxX = Math.max(...nextPts.map((p) => p.x));
         const minY = Math.min(...nextPts.map((p) => p.y));
         const maxY = Math.max(...nextPts.map((p) => p.y));
+        const midX = (minX + maxX) / 2;
+        const midY = (minY + maxY) / 2;
+        const newWorldC = rotatePoint(cx + midX, cy + midY, cx, cy, rot);
+        const newW = Math.max(4, Math.round((maxX - minX) * 10) / 10);
+        const newH = Math.max(4, Math.round((maxY - minY) * 10) / 10);
+        const centeredPts = nextPts.map((p) => ({
+          x: Math.round((p.x - midX) * 10) / 10,
+          y: Math.round((p.y - midY) * 10) / 10,
+        }));
         store.updateStage(s.id, {
-          custom_points: nextPts,
-          width: Math.max(4, Math.round(maxX - minX)),
-          height: Math.max(4, Math.round(maxY - minY)),
+          x: Math.round((newWorldC.x - newW / 2) * 10) / 10,
+          y: Math.round((newWorldC.y - newH / 2) * 10) / 10,
+          width: newW,
+          height: newH,
+          custom_points: centeredPts,
         });
       }
       return;
@@ -3929,6 +4300,20 @@ export function BlueprintCanvas() {
           snapped = applyOrtho(fence.points[anchorIdx], snapped);
         }
         snapped = clampPointToLand(snapped, store.layout);
+
+        // Move ALL coincident/merged fence vertices at this junction together so connected edges never detach
+        if (vDrag.linked.length > 1) {
+          const nextLayout: FestivalLayout = JSON.parse(JSON.stringify(store.layout));
+          for (const link of vDrag.linked) {
+            const lf = nextLayout.fences.find((f) => f.id === link.fenceId);
+            if (lf && lf.points[link.vertexIdx]) {
+              lf.points[link.vertexIdx] = { x: snapped.x, y: snapped.y };
+            }
+          }
+          store.applyLayoutSnapshot(nextLayout);
+          return;
+        }
+
         const nextPts = fence.points.map((p, idx) => (idx === vDrag.vertexIdx ? snapped : p));
         // Prevent dragging a fence edge across another fence
         let crosses = false;
@@ -4149,6 +4534,11 @@ export function BlueprintCanvas() {
                   y: Math.round(((a.y + b.y) / 2) * 10) / 10,
                 });
                 store.updateFence(fn.id, nextPts);
+                store.setSelectedEdge(null);
+                selectedNodesRef.current = [
+                  { kind: 'fence', entityId: fn.id, vertexIdx: edgeHit.edgeIndex + 1 },
+                ];
+                setSelectedNodesCount(1);
               },
             },
             {
@@ -4454,6 +4844,8 @@ export function BlueprintCanvas() {
         onMouseLeave={() => {
           handleMouseUp();
           hoverScreenRef.current = null;
+          hoverNodeRef.current = null;
+          hoverEdgeRef.current = null;
         }}
         onWheel={handleWheel}
         onContextMenu={(e) => e.preventDefault()}

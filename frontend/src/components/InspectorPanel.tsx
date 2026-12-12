@@ -1,4 +1,4 @@
-import { Plus, RotateCcw, RotateCw, Trash2, X } from 'lucide-react';
+import { Plus, RotateCcw, RotateCw, Scissors, Trash2, X } from 'lucide-react';
 import { useFestivalStore } from '../store/useFestivalStore';
 import { CadSlider, CadStepper } from './CadControls';
 
@@ -159,13 +159,34 @@ export function InspectorPanel() {
             </strong>
           </div>
 
-          <button
-            onClick={() => deleteFenceEdge(selectedEdge.fenceId, selectedEdge.edgeIndex)}
-            className="w-full py-1.5 rounded-sm bg-[#1e1e1e] hover:bg-red-950/60 border border-red-500/40 text-red-400 font-medium flex items-center justify-center gap-1.5"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Delete Edge (Del)
-          </button>
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const a = edgeFence.points[selectedEdge.edgeIndex];
+                const b = edgeFence.points[selectedEdge.edgeIndex + 1];
+                if (!a || !b) return;
+                const nextPts = [...edgeFence.points];
+                nextPts.splice(selectedEdge.edgeIndex + 1, 0, {
+                  x: Math.round(((a.x + b.x) / 2) * 10) / 10,
+                  y: Math.round(((a.y + b.y) / 2) * 10) / 10,
+                });
+                updateFence(edgeFence.id, nextPts);
+              }}
+              className="w-full py-1.5 rounded-md bg-[#161618] hover:bg-[#2a2a30] border border-sky-500/40 text-sky-300 font-medium flex items-center justify-center gap-1.5 transition"
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              Split Edge
+            </button>
+
+            <button
+              onClick={() => deleteFenceEdge(selectedEdge.fenceId, selectedEdge.edgeIndex)}
+              className="w-full py-1.5 rounded-md bg-[#161618] hover:bg-red-950/60 border border-red-500/40 text-red-400 font-medium flex items-center justify-center gap-1.5 transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Edge (Del)
+            </button>
+          </div>
         </div>
       )}
 
@@ -343,75 +364,26 @@ export function InspectorPanel() {
                 }}
               />
 
-              {/* Per-corner border radii & Add Extra Edges */}
+              {/* Per-corner border radii */}
               <div className="space-y-2 pt-1 border-t border-[#333333]">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-[#9e9e9e]">
                     Corners ({stage.custom_points?.length ?? 4})
                   </span>
-                  <div className="flex items-center gap-1">
+                  {stage.custom_points && stage.custom_points.length >= 3 && (
                     <button
                       type="button"
-                      onClick={() => {
-                        const hw = stage.width / 2;
-                        const hh = stage.height / 2;
-                        const basePts =
-                          stage.custom_points && stage.custom_points.length >= 3
-                            ? [...stage.custom_points]
-                            : [
-                                { x: -hw, y: -hh },
-                                { x: hw, y: -hh },
-                                { x: hw, y: hh },
-                                { x: -hw, y: hh },
-                              ];
-                        // Insert new vertex on the longest edge
-                        let bestIdx = 0;
-                        let bestLen = -1;
-                        for (let i = 0; i < basePts.length; i++) {
-                          const a = basePts[i];
-                          const b = basePts[(i + 1) % basePts.length];
-                          const d = Math.hypot(b.x - a.x, b.y - a.y);
-                          if (d > bestLen) {
-                            bestLen = d;
-                            bestIdx = i;
-                          }
-                        }
-                        const a = basePts[bestIdx];
-                        const b = basePts[(bestIdx + 1) % basePts.length];
-                        basePts.splice(bestIdx + 1, 0, {
-                          x: Math.round(((a.x + b.x) / 2) * 10) / 10,
-                          y: Math.round(((a.y + b.y) / 2) * 10) / 10,
-                        });
-                        const prevR =
-                          stage.corner_radii && stage.corner_radii.length === basePts.length - 1
-                            ? [...stage.corner_radii]
-                            : Array(basePts.length - 1).fill(stage.corner_radius ?? 0);
-                        prevR.splice(bestIdx + 1, 0, stage.corner_radius ?? 0);
+                      onClick={() =>
                         updateStage(stage.id, {
-                          custom_points: basePts,
-                          corner_radii: prevR,
-                        });
-                      }}
-                      className="px-2 py-0.5 rounded-sm bg-[#323234] hover:bg-[#3e3e42] text-[#e5e5e5] text-[10px] flex items-center gap-1"
+                          custom_points: undefined,
+                          corner_radii: Array(4).fill(stage.corner_radius ?? 0),
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded-sm bg-[#1e1e1e] border border-[#3e3e40] text-[#9e9e9e] hover:text-white text-[10px]"
                     >
-                      <Plus className="w-3 h-3" />
-                      Add Edge
+                      Reset
                     </button>
-                    {stage.custom_points && stage.custom_points.length >= 3 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateStage(stage.id, {
-                            custom_points: undefined,
-                            corner_radii: Array(4).fill(stage.corner_radius ?? 0),
-                          })
-                        }
-                        className="px-1.5 py-0.5 rounded-sm bg-[#1e1e1e] border border-[#3e3e40] text-[#9e9e9e] hover:text-white text-[10px]"
-                      >
-                        Reset
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-1.5">
@@ -737,6 +709,17 @@ export function InspectorPanel() {
                   min={0}
                   max={120}
                   step={5}
+                  onChange={(spawn_rate) => updateGate(gate.id, { spawn_rate })}
+                />
+              )}
+              {gate.kind === 'queue' && (
+                <CadSlider
+                  label="Pass-Through Rate (1-by-1)"
+                  displayValue={`${(gate.spawn_rate > 0 ? gate.spawn_rate : 1.25).toFixed(1)} p/s`}
+                  value={gate.spawn_rate > 0 ? gate.spawn_rate : 1.25}
+                  min={0.4}
+                  max={3.0}
+                  step={0.1}
                   onChange={(spawn_rate) => updateGate(gate.id, { spawn_rate })}
                 />
               )}

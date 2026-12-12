@@ -12,7 +12,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
       ['1 / 2 / 3 / 4', 'Main / Second / Tent / VIP Stage'],
       ['G / R', 'Static / Moving Guard'],
       ['A', 'Place Advertised Spot'],
-      ['I / K / O', 'Entrance / VIP Entrance / Exit'],
+      ['I / K / O / Q', 'Entrance / VIP / Exit / 1-by-1 Queue'],
       ['Del / Backspace', 'Delete Selected Item / Edge'],
     ],
   },
