@@ -3,8 +3,9 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::model::{AdSpot, Fence, FestivalLayout, Guard, Stage};
+use crate::model::{AdSpot, Fence, FestivalLayout, Gate, Guard, LandParcel, Road, Stage};
 use crate::sim::SimEngine;
+use crate::vision::{self, PhotoImportRequest};
 use crate::ws::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -61,17 +62,17 @@ pub async fn mcp_http_handler(
     State(state): State<AppState>,
     Json(req): Json<JsonRpcRequest>,
 ) -> Json<JsonRpcResponse> {
-    Json(handle_mcp_request(&state, req))
+    Json(handle_mcp_request(&state, req).await)
 }
 
 /// Run MCP server over stdin/stdout (`--mcp-stdio`).
-pub fn run_mcp_stdio(state: AppState) {
-    use std::io::{self, BufRead, Write};
-    let stdin = io::stdin();
+pub async fn run_mcp_stdio(state: AppState) {
+    use tokio::io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut lines = BufReader::new(io::stdin()).lines();
     let mut stdout = io::stdout();
 
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    while let Ok(Some(line)) = lines.next_line().await {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -82,24 +83,26 @@ pub fn run_mcp_stdio(state: AppState) {
                 if req.id.is_none() {
                     continue;
                 }
-                let resp = handle_mcp_request(&state, req);
+                let resp = handle_mcp_request(&state, req).await;
                 if let Ok(out) = serde_json::to_string(&resp) {
-                    let _ = writeln!(stdout, "{out}");
-                    let _ = stdout.flush();
+                    let _ = stdout.write_all(out.as_bytes()).await;
+                    let _ = stdout.write_all(b"\n").await;
+                    let _ = stdout.flush().await;
                 }
             }
             Err(e) => {
                 let resp = JsonRpcResponse::err(Value::Null, -32700, format!("Parse error: {e}"));
                 if let Ok(out) = serde_json::to_string(&resp) {
-                    let _ = writeln!(stdout, "{out}");
-                    let _ = stdout.flush();
+                    let _ = stdout.write_all(out.as_bytes()).await;
+                    let _ = stdout.write_all(b"\n").await;
+                    let _ = stdout.flush().await;
                 }
             }
         }
     }
 }
 
-pub fn handle_mcp_request(state: &AppState, req: JsonRpcRequest) -> JsonRpcResponse {
+pub async fn handle_mcp_request(state: &AppState, req: JsonRpcRequest) -> JsonRpcResponse {
     let id = req.id.unwrap_or(Value::Null);
     match req.method.as_str() {
         "initialize" => JsonRpcResponse::ok(
@@ -112,7 +115,7 @@ pub fn handle_mcp_request(state: &AppState, req: JsonRpcRequest) -> JsonRpcRespo
                 },
                 "serverInfo": {
                     "name": "tidewatch-mcp",
-                    "version": "0.1.0"
+                    "version": "0.2.0"
                 }
             }),
         ),
@@ -125,7 +128,7 @@ pub fn handle_mcp_request(state: &AppState, req: JsonRpcRequest) -> JsonRpcRespo
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match call_tool(state, name, args) {
+            match call_tool(state, name, args).await {
                 Ok(text) => JsonRpcResponse::ok(
                     id,
                     json!({
@@ -181,11 +184,30 @@ pub fn handle_mcp_request(state: &AppState, req: JsonRpcRequest) -> JsonRpcRespo
     }
 }
 
-fn tool_definitions() -> Value {
+pub fn tool_definitions() -> Value {
     json!([
         {
+            "name": "import_scheme_from_image",
+            "description": "Analyze a photo or schematic image of a festival map using Google Gemini Vision and generate a full FestivalLayout (stages, fences, roads, attractions, guards, medics, spawn/exit gates), optionally loading it live into the app.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "image_base64": { "type": "string", "description": "Base64-encoded image (or data:image/...;base64,... URI)." },
+                    "image_path": { "type": "string", "description": "Local path to an image file on disk (alternative to image_base64)." },
+                    "mime_type": { "type": "string", "description": "Image MIME type, e.g. image/png or image/jpeg (auto-detected if omitted)." },
+                    "api_key": { "type": "string", "description": "Optional Gemini API key override (falls back to GEMINI_API_KEY env var)." },
+                    "model": { "type": "string", "description": "Gemini model name (default: gemini-2.5-flash)." },
+                    "width_m": { "type": "number", "description": "Target site width in meters (default: 180)." },
+                    "height_m": { "type": "number", "description": "Target site height in meters (default: 120)." },
+                    "notes": { "type": "string", "description": "Optional hints about the layout (e.g. stage names, entrance locations)." },
+                    "name": { "type": "string", "description": "Optional scheme title." },
+                    "apply": { "type": "boolean", "default": true, "description": "Load the generated layout into the live app immediately." }
+                }
+            }
+        },
+        {
             "name": "get_layout",
-            "description": "Return the current festival schematic JSON (stages, fences, guards, ad spots, gates, config).",
+            "description": "Return the current festival schematic JSON (stages, fences, roads, guards, ad spots, gates, lands, config).",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -199,7 +221,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "add_stage",
-            "description": "Add a stage (main, second, or tent) to the festival schematic.",
+            "description": "Add a stage (main, second, tent, or vip) to the festival schematic.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "stage": { "type": "object" } },
@@ -208,7 +230,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "add_fence",
-            "description": "Add a fence barrier polyline to the festival schematic.",
+            "description": "Add a fence, queue, or VIP queue barrier polyline to the festival schematic.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "fence": { "type": "object" } },
@@ -216,8 +238,35 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "add_road",
+            "description": "Add a walkway or road polyline to the festival schematic.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "road": { "type": "object" } },
+                "required": ["road"]
+            }
+        },
+        {
+            "name": "add_gate",
+            "description": "Add a spawn point, entrance, VIP entrance, queue gate, or exit gate.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "gate": { "type": "object" } },
+                "required": ["gate"]
+            }
+        },
+        {
+            "name": "add_land",
+            "description": "Add a buildable land parcel polygon to the festival schematic.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "land": { "type": "object" } },
+                "required": ["land"]
+            }
+        },
+        {
             "name": "add_guard",
-            "description": "Place a guard (throttle or redirect mode) to regulate crowd flow.",
+            "description": "Place a security guard or medic (security, medic_alarm, medic_patrol, medic_static).",
             "inputSchema": {
                 "type": "object",
                 "properties": { "guard": { "type": "object" } },
@@ -226,7 +275,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "add_ad_spot",
-            "description": "Place an advertised spot (attractor zone) to divert crowds and free congested space.",
+            "description": "Place an advertised spot or fun attraction (ad, ferris, arcade, food, chill, custom) to divert crowds.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "ad_spot": { "type": "object" } },
@@ -248,7 +297,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "remove_entity",
-            "description": "Remove any stage, fence, guard, ad_spot, or gate by its id.",
+            "description": "Remove any stage, fence, road, guard, ad_spot, gate, or land by its id.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": { "type": "string" } },
@@ -257,7 +306,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_telemetry",
-            "description": "Get current live telemetry: injured count, peak density, injury hotspots, safety score, and ad-spot diversions.",
+            "description": "Get current live telemetry: injured count, peak density, injury hotspots, safety score, enjoyment, and ad-spot diversions.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -273,8 +322,37 @@ fn tool_definitions() -> Value {
     ])
 }
 
-fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, String> {
+async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, String> {
     match name {
+        "import_scheme_from_image" => {
+            let req: PhotoImportRequest =
+                serde_json::from_value(args).map_err(|e| format!("Invalid arguments: {e}"))?;
+            let apply = req.apply;
+            let result = vision::import_scheme_from_image(req).await?;
+            if apply {
+                {
+                    let mut eng = state.engine.lock().unwrap();
+                    eng.load_layout(result.layout.clone());
+                }
+                state.broadcast_layout_and_snapshot();
+            }
+            serde_json::to_string_pretty(&json!({
+                "applied": apply,
+                "name": result.name,
+                "summary": result.summary,
+                "model": result.model,
+                "counts": {
+                    "stages": result.layout.stages.len(),
+                    "fences": result.layout.fences.len(),
+                    "roads": result.layout.roads.len(),
+                    "guards": result.layout.guards.len(),
+                    "ad_spots": result.layout.ad_spots.len(),
+                    "gates": result.layout.gates.len(),
+                },
+                "layout": result.layout,
+            }))
+            .map_err(|e| e.to_string())
+        }
         "get_layout" => {
             let eng = state.engine.lock().unwrap();
             serde_json::to_string_pretty(&eng.layout).map_err(|e| e.to_string())
@@ -316,6 +394,45 @@ fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, String
             }
             state.broadcast_layout_and_snapshot();
             Ok("Fence added.".into())
+        }
+        "add_road" => {
+            let road: Road = serde_json::from_value(
+                args.get("road").cloned().ok_or("Missing `road`")?,
+            )
+            .map_err(|e| e.to_string())?;
+            {
+                let mut eng = state.engine.lock().unwrap();
+                eng.layout.roads.push(road);
+                eng.rebuild_navigation();
+            }
+            state.broadcast_layout_and_snapshot();
+            Ok("Road added.".into())
+        }
+        "add_gate" => {
+            let gate: Gate = serde_json::from_value(
+                args.get("gate").cloned().ok_or("Missing `gate`")?,
+            )
+            .map_err(|e| e.to_string())?;
+            {
+                let mut eng = state.engine.lock().unwrap();
+                eng.layout.gates.push(gate);
+                eng.rebuild_navigation();
+            }
+            state.broadcast_layout_and_snapshot();
+            Ok("Gate added.".into())
+        }
+        "add_land" => {
+            let land: LandParcel = serde_json::from_value(
+                args.get("land").cloned().ok_or("Missing `land`")?,
+            )
+            .map_err(|e| e.to_string())?;
+            {
+                let mut eng = state.engine.lock().unwrap();
+                eng.layout.lands.push(land);
+                eng.rebuild_navigation();
+            }
+            state.broadcast_layout_and_snapshot();
+            Ok("Land parcel added.".into())
         }
         "add_guard" => {
             let guard: Guard = serde_json::from_value(
@@ -362,9 +479,11 @@ fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, String
                 let mut eng = state.engine.lock().unwrap();
                 eng.layout.stages.retain(|s| s.id != id);
                 eng.layout.fences.retain(|f| f.id != id);
+                eng.layout.roads.retain(|r| r.id != id);
                 eng.layout.guards.retain(|g| g.id != id);
                 eng.layout.ad_spots.retain(|a| a.id != id);
                 eng.layout.gates.retain(|g| g.id != id);
+                eng.layout.lands.retain(|l| l.id != id);
                 eng.rebuild_navigation();
             }
             state.broadcast_layout_and_snapshot();

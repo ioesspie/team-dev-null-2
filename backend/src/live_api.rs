@@ -419,6 +419,44 @@ pub fn build_venue(eng: &SimEngine, version: u64) -> VenueDto {
         });
     }
 
+    // 3b. Named interior zones (colored CAD zones from simulator)
+    for z in &eng.layout.zones {
+        if z.points.len() < 3 {
+            continue;
+        }
+        let poly: Vec<[f32; 2]> = z
+            .points
+            .iter()
+            .map(|p| world_to_grid(eng, p.x, p.y))
+            .collect();
+        let n = poly.len() as f32;
+        let lx = poly.iter().map(|p| p[0]).sum::<f32>() / n;
+        let ly = poly.iter().map(|p| p[1]).sum::<f32>() / n;
+        let lower = z.name.to_ascii_lowercase();
+        let category = if lower.contains("vip") {
+            "vip"
+        } else if lower.contains("beach") || lower.contains("coast") {
+            "beach"
+        } else if lower.contains("food") {
+            "food"
+        } else if lower.contains("bar") || lower.contains("beer") {
+            "bar"
+        } else {
+            "plaza"
+        };
+        let area_m2 = polygon_area(&poly, cell_m);
+        zones.push(ZoneDefinitionDto {
+            id: z.id.clone(),
+            name: z.name.clone(),
+            short_name: Some(z.name.clone()),
+            category: category.to_string(),
+            polygon: poly,
+            label_pos: Some([lx, ly]),
+            area_m2,
+            capacity: ((area_m2 * 1.5).round() as u32).max(80),
+        });
+    }
+
     // 4. Emergency Entries (gates snapped to walkable cells)
     let mut entries = Vec::new();
     for gate in &eng.layout.gates {

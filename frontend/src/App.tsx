@@ -328,6 +328,9 @@ export default function App() {
         case 'b':
           store.setActiveTool('land');
           break;
+        case 'z':
+          store.setActiveTool('zone');
+          break;
         case 'l':
         case 'f':
           store.setActiveTool('fence');
@@ -380,6 +383,9 @@ export default function App() {
           break;
         case 'e':
           store.setActiveTool('gate_spawn');
+          break;
+        case 'c':
+          store.setActiveTool('gate_parking');
           break;
         case 'x':
           store.setActiveTool('fun_custom');

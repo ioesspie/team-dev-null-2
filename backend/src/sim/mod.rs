@@ -115,9 +115,10 @@ mod tests {
         let early_mult = engine.arrival_multiplier();
         assert!(early_mult < 0.35, "expected low early arrival multiplier, got {early_mult}");
 
-        // Advance 45 sim seconds (14:00 -> 17:00 Headliner Rush)
+        // Advance into the 10 PM headliner rush (at 0.25 festival mins / sim sec: 10h = 2400s)
+        engine.sim_time_sec = 2350.0;
         let mut saw_queue = false;
-        for _ in 0..1350 {
+        for _ in 0..900 {
             engine.step(1.0 / 30.0);
             if engine.queued_count > 0 {
                 saw_queue = true;
@@ -815,6 +816,346 @@ mod realism_tests {
         assert!(t.ad_spot_counts[0].queued <= 4 * 4 + 4, "line should close when full: {}", t.ad_spot_counts[0].queued);
         eprintln!("tiny {:?} big {:?}", (t.ad_spot_counts[0].count, t.ad_spot_counts[0].queued, t.ad_spot_counts[0].wait_sec),
             (t.ad_spot_counts[1].count, t.ad_spot_counts[1].queued, t.ad_spot_counts[1].wait_sec));
+    }
+
+    #[test]
+    fn stuck_attendee_is_repositioned_to_open_ground() {
+        use crate::model::{Fence, FenceKind, Vec2};
+        use crate::sim::engine::{Agent, AgentGoal, AgentState};
+
+        let mut l = FestivalLayout::bottleneck_demo();
+        // Build a closed 4x4 fence box that traps an attendee inside
+        l.fences = vec![Fence {
+            id: "trap-box".into(),
+            points: vec![
+                Vec2::new(40.0, 40.0),
+                Vec2::new(44.0, 40.0),
+                Vec2::new(44.0, 44.0),
+                Vec2::new(40.0, 44.0),
+                Vec2::new(40.0, 40.0),
+            ],
+            vip: false,
+            kind: FenceKind::Fence,
+        }];
+        l.gates.clear();
+        l.config.target_crowd_size = 0;
+
+        let mut e = SimEngine::with_seed(l, 42);
+        e.agents.push(Agent {
+            pos: Vec2::new(42.0, 42.0),
+            vel: Vec2::new(0.0, 0.0),
+            goal: AgentGoal::Stage(0),
+            state: AgentState::Walking,
+            personality: 0.5,
+            desired_speed: 2.0,
+            push_aggression: 0.4,
+            guard_compliance: 0.6,
+            ad_receptiveness: 0.5,
+            crush_stress: 0.0,
+            dwell_timer: 0.0,
+            ad_cooldown: 0.0,
+            queue_cooldown: 0.0,
+            queue_slot: 1,
+            group_id: 0,
+            wander_phase: 0.0,
+            heading_bias: 0.0,
+            interest_timer: 30.0,
+            last_bored_ad: None,
+            pause_timer: 0.0,
+            stuck_timer: 0.0,
+            nav_waypoint: None,
+            nav_repath_timer: 0.0,
+            peace_index: 0.5,
+            enjoyment: 0.8,
+            is_vip: false,
+            exited: false,
+            ad_joined: false,
+            ad_wait: 0.0,
+        });
+
+        // Step for 6 sim seconds — attendee should detect being stuck and reposition out of the box
+        for _ in 0..180 {
+            e.step(1.0 / 30.0);
+        }
+        let p = e.agents[0].pos;
+        let still_in_box = p.x >= 40.0 && p.x <= 44.0 && p.y >= 40.0 && p.y <= 44.0;
+        assert!(
+            !still_in_box && !e.nav_grid.is_blocked_world(p.x, p.y),
+            "expected stuck attendee to be repositioned outside trap box, still at {:?}",
+            p
+        );
+    }
+
+    #[test]
+    fn festival_schedule_peaks_at_4pm_and_10pm_then_leaves_at_closing() {
+        let mut l = FestivalLayout::bottleneck_demo();
+        l.fences.clear();
+        l.config.target_crowd_size = 300;
+        let mut e = SimEngine::with_seed(l, 17);
+
+        // Start at 12:00 -> low early-doors rate (0.25 festival mins / sim sec)
+        let start_mult = e.arrival_multiplier();
+        assert!(start_mult < 0.30, "expected low early-doors rate, got {start_mult}");
+
+        // Fast-forward clock to 15:45 (Afternoon Wave) and simulate 15s
+        e.sim_time_sec = 900.0;
+        for _ in 0..450 {
+            e.step(1.0 / 30.0);
+        }
+        let wave_4pm_mult = e.arrival_multiplier();
+        let crowd_4pm = e.agents.iter().filter(|a| !a.exited).count();
+        assert!(
+            wave_4pm_mult > start_mult * 2.0 && crowd_4pm > 30,
+            "expected afternoon arrival wave, mult={wave_4pm_mult}, crowd={crowd_4pm}"
+        );
+
+        // Fast-forward clock to 21:55 (10 PM peak surge) and simulate 20s -> 22:00
+        e.sim_time_sec = 2380.0;
+        for _ in 0..600 {
+            e.step(1.0 / 30.0);
+        }
+        let peak_10pm_mult = e.arrival_multiplier();
+        let crowd_10pm = e.agents.iter().filter(|a| !a.exited).count();
+        assert!(
+            peak_10pm_mult > wave_4pm_mult * 1.4 && crowd_10pm > crowd_4pm,
+            "expected bigger 10 PM surge, 10pm_mult={peak_10pm_mult} vs 4pm_mult={wave_4pm_mult}, crowd={crowd_10pm} vs {crowd_4pm}"
+        );
+
+        // Fast-forward to 05:30 AM closing on Day 1 (17.5h = 4200s) and simulate 45s
+        e.sim_time_sec = 4200.0;
+        for _ in 0..1350 {
+            e.step(1.0 / 30.0);
+        }
+        assert_eq!(e.festival_day(), 1, "expected still Day 1 during closing");
+        let closing_mult = e.arrival_multiplier();
+        let remaining = e.agents.iter().filter(|a| !a.exited).count();
+        assert_eq!(closing_mult, 0.0, "expected zero arrivals during leaving hours");
+        assert!(
+            remaining < crowd_10pm / 2,
+            "expected attendees to leave during normal leaving hours (remaining={remaining}, peak={crowd_10pm})"
+        );
+
+        // Roll over into Day 2 (19h = 4560s -> Day 2 · 15:00 = 5280s) and simulate 20s — fresh crowd should arrive!
+        e.sim_time_sec = 5280.0;
+        for _ in 0..600 {
+            e.step(1.0 / 30.0);
+        }
+        assert_eq!(e.festival_day(), 2, "expected rollover to Day 2");
+        let day2_mult = e.arrival_multiplier();
+        let day2_crowd = e.agents.iter().filter(|a| !a.exited).count();
+        assert!(
+            day2_mult > 0.4 && day2_crowd > remaining,
+            "expected Day 2 crowd to arrive again (day2_mult={day2_mult}, day2_crowd={day2_crowd}, prev_remaining={remaining})"
+        );
+    }
+
+    #[test]
+    fn beer_hall_makes_attendees_more_aggressive_or_leave() {
+        use crate::model::Vec2;
+        use crate::sim::engine::{Agent, AgentGoal, AgentState};
+
+        let mut l = FestivalLayout::bottleneck_demo();
+        l.fences.clear();
+        l.gates.clear();
+        l.config.target_crowd_size = 0;
+        l.ad_spots = vec![spot("Berăria Nibiru (Beer Hall)", AdSpotKind::Food, 50.0, 40.0, 80, 1.0)];
+
+        let mut e = SimEngine::with_seed(l, 99);
+        for k in 0..40u32 {
+            e.agents.push(Agent {
+                pos: Vec2::new(50.0, 40.0),
+                vel: Vec2::new(0.0, 0.0),
+                goal: AgentGoal::AdSpot(0),
+                state: AgentState::AtAdSpot,
+                personality: 0.2,
+                desired_speed: 1.8,
+                push_aggression: 0.6,
+                guard_compliance: 0.85,
+                ad_receptiveness: 0.8,
+                crush_stress: 0.0,
+                dwell_timer: 0.2,
+                ad_cooldown: 0.0,
+                queue_cooldown: 0.0,
+                queue_slot: k + 1,
+                group_id: 0,
+                wander_phase: 0.0,
+                heading_bias: 0.0,
+                interest_timer: 30.0,
+                last_bored_ad: None,
+                pause_timer: 0.0,
+                stuck_timer: 0.0,
+                nav_waypoint: None,
+                nav_repath_timer: 0.0,
+                peace_index: 0.8,
+                enjoyment: 0.8,
+                is_vip: false,
+                exited: false,
+                ad_joined: true,
+                ad_wait: 0.0,
+            });
+        }
+
+        for _ in 0..30 {
+            e.step(1.0 / 30.0);
+        }
+
+        let became_aggressive = e.agents.iter().filter(|a| a.personality > 0.45 && a.peace_index < 0.5).count();
+        let decided_to_leave = e.agents.iter().filter(|a| matches!(a.goal, AgentGoal::Exit) || a.exited).count();
+        assert!(
+            became_aggressive >= 5,
+            "expected several beer hall visitors to become more aggressive, got {became_aggressive}"
+        );
+        assert!(
+            decided_to_leave >= 3,
+            "expected several beer hall visitors to decide to leave, got {decided_to_leave}"
+        );
+    }
+
+    #[test]
+    fn attractions_prefer_matching_crowd_types() {
+        use crate::model::Vec2;
+        use crate::sim::engine::{Agent, AgentGoal, AgentState};
+
+        let mut l = FestivalLayout::bottleneck_demo();
+        l.fences.clear();
+        l.gates.clear();
+        l.config.target_crowd_size = 0;
+        l.ad_spots = vec![
+            spot("Berăria Nibiru (Beer Hall)", AdSpotKind::Food, 40.0, 40.0, 200, 10.0),
+            spot("Hype Play & Chill Lounge", AdSpotKind::Chill, 80.0, 40.0, 200, 10.0),
+        ];
+
+        let mut e = SimEngine::with_seed(l, 123);
+        let make = |k: u32, personality: f32, peace: f32| Agent {
+            pos: Vec2::new(60.0, 40.0),
+            vel: Vec2::new(0.0, 0.0),
+            goal: AgentGoal::Stage(0),
+            state: AgentState::Walking,
+            personality,
+            desired_speed: 2.0,
+            push_aggression: 0.8,
+            guard_compliance: 0.6,
+            ad_receptiveness: 0.6,
+            crush_stress: 0.0,
+            dwell_timer: 0.0,
+            ad_cooldown: 0.0,
+            queue_cooldown: 0.0,
+            queue_slot: k,
+            group_id: 0,
+            wander_phase: 0.0,
+            heading_bias: 0.0,
+            interest_timer: 10.0,
+            last_bored_ad: None,
+            pause_timer: 0.0,
+            stuck_timer: 0.0,
+            nav_waypoint: None,
+            nav_repath_timer: 0.0,
+            peace_index: peace,
+            enjoyment: 0.8,
+            is_vip: false,
+            exited: false,
+            ad_joined: false,
+            ad_wait: 0.0,
+        };
+        e.agents.push(make(1, 0.95, 0.05)); // rowdy attendee
+        e.agents.push(make(2, 0.05, 0.95)); // peaceful attendee
+
+        let mut rowdy_beer = 0usize;
+        let mut rowdy_chill = 0usize;
+        let mut peaceful_beer = 0usize;
+        let mut peaceful_chill = 0usize;
+        for _ in 0..400 {
+            if let Some(p) = e.pick_attraction_pub(0) {
+                if p == 0 { rowdy_beer += 1; } else { rowdy_chill += 1; }
+            }
+            if let Some(p) = e.pick_attraction_pub(1) {
+                if p == 0 { peaceful_beer += 1; } else { peaceful_chill += 1; }
+            }
+        }
+        assert!(
+            rowdy_beer > rowdy_chill * 2,
+            "expected rowdy attendee to strongly prefer Beer Hall ({rowdy_beer} vs Chill {rowdy_chill})"
+        );
+        assert!(
+            peaceful_chill > peaceful_beer * 2,
+            "expected peaceful attendee to strongly prefer Chill Lounge ({peaceful_chill} vs Beer {peaceful_beer})"
+        );
+    }
+
+    #[test]
+    fn fence_queue_targets_middle_of_edge_away_from_nodes() {
+        use crate::model::{Fence, FenceKind, Vec2};
+        use crate::sim::engine::{Agent, AgentGoal, AgentState};
+
+        let mut l = FestivalLayout::bottleneck_demo();
+        // 10m vertical queue edge from (56, 35) to (56, 45) -> midpoint is (56, 40)
+        l.fences = vec![
+            Fence {
+                id: "top".into(),
+                points: vec![Vec2::new(56.0, 10.0), Vec2::new(56.0, 35.0)],
+                vip: false,
+                kind: FenceKind::Fence,
+            },
+            Fence {
+                id: "q".into(),
+                points: vec![Vec2::new(56.0, 35.0), Vec2::new(56.0, 45.0)],
+                vip: false,
+                kind: FenceKind::Queue,
+            },
+            Fence {
+                id: "bot".into(),
+                points: vec![Vec2::new(56.0, 45.0), Vec2::new(56.0, 70.0)],
+                vip: false,
+                kind: FenceKind::Fence,
+            },
+        ];
+        l.gates.clear();
+        l.config.target_crowd_size = 0;
+
+        let mut e = SimEngine::with_seed(l, 55);
+        // Place attendee approaching near the top node (54, 36) in FenceQueue(1)
+        e.agents.push(Agent {
+            pos: Vec2::new(54.0, 36.0),
+            vel: Vec2::new(0.0, 0.0),
+            goal: AgentGoal::FenceQueue(1),
+            state: AgentState::Queuing,
+            personality: 0.4,
+            desired_speed: 2.0,
+            push_aggression: 0.6,
+            guard_compliance: 0.7,
+            ad_receptiveness: 0.5,
+            crush_stress: 0.0,
+            dwell_timer: 0.0,
+            ad_cooldown: 0.0,
+            queue_cooldown: 0.0,
+            queue_slot: 1,
+            group_id: 0,
+            wander_phase: 0.0,
+            heading_bias: 0.0,
+            interest_timer: 30.0,
+            last_bored_ad: None,
+            pause_timer: 0.0,
+            stuck_timer: 0.0,
+            nav_waypoint: None,
+            nav_repath_timer: 0.0,
+            peace_index: 0.6,
+            enjoyment: 0.8,
+            is_vip: false,
+            exited: false,
+            ad_joined: false,
+            ad_wait: 0.0,
+        });
+
+        // Step 15 ticks (0.5s) -> should steer toward the middle (y ~ 40) and pass cleanly through x > 56
+        for _ in 0..45 {
+            e.step(1.0 / 30.0);
+        }
+        let p = e.agents[0].pos;
+        assert!(
+            p.x > 56.5 && p.y > 36.3 && p.y < 43.7,
+            "expected attendee to pass through the middle of the queue edge away from nodes, got {:?}",
+            p
+        );
     }
 }
 

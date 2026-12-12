@@ -7,6 +7,7 @@ import {
   EyeOff,
   Flame,
   HelpCircle,
+  ImagePlus,
   Layers,
   Maximize2,
   Pause,
@@ -23,12 +24,14 @@ import { saveRecentProject } from '../services/recents';
 import { simClient } from '../services/simClient';
 import { isEmbedMode, type SimLayerVisibility, useFestivalStore } from '../store/useFestivalStore';
 import type { FestivalLayout, FestivalScenario } from '../types/festival';
+import { PhotoImportModal } from './PhotoImportModal';
 import { TidewatchLogo } from './TidewatchLogo';
 
 export function TopBar() {
   const fileRef = useRef<HTMLInputElement>(null);
   const layersMenuRef = useRef<HTMLDivElement>(null);
   const [showLayersMenu, setShowLayersMenu] = useState(false);
+  const [showPhotoModal, setShowPhotoModal] = useState(false);
   const {
     layout,
     projectName,
@@ -67,7 +70,93 @@ export function TopBar() {
     return () => window.removeEventListener('mousedown', onDown);
   }, [showLayersMenu]);
 
-  const hiddenLayerCount = Object.values(simLayers).filter((v) => !v).length;
+  const layerItems: { key: keyof SimLayerVisibility; label: string }[] =
+    mode === 'edit'
+      ? [
+          { key: 'roads', label: 'Roads' },
+          { key: 'areaZones', label: 'Zone Areas' },
+          { key: 'zones', label: 'Ranges / Radii' },
+          { key: 'stages', label: 'Stages' },
+          { key: 'fences', label: 'Fences & Gates' },
+          { key: 'staff', label: 'Guards & Medics' },
+          { key: 'adSpots', label: 'Attractions & Ads' },
+        ]
+      : [
+          { key: 'crowd', label: 'Crowd' },
+          { key: 'roads', label: 'Roads' },
+          { key: 'areaZones', label: 'Zone Areas' },
+          { key: 'zones', label: 'Ranges / Radii' },
+          { key: 'stages', label: 'Stages' },
+          { key: 'fences', label: 'Fences & Gates' },
+          { key: 'staff', label: 'Guards & Medics' },
+          { key: 'adSpots', label: 'Attractions & Ads' },
+          { key: 'incidents', label: 'Alarms / Incidents' },
+        ];
+
+  const hiddenLayerCount = layerItems.filter((item) => !simLayers[item.key]).length;
+
+  const layersDropdown = (
+    <div ref={layersMenuRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setShowLayersMenu((v) => !v)}
+        title="Show or hide layers (roads, zones, ranges, stages, fences, staff)"
+        className={`px-1.5 py-0.5 rounded-sm text-[10px] font-medium flex items-center gap-1 border transition ${
+          hiddenLayerCount > 0 || showLayersMenu
+            ? 'bg-sky-500/20 text-sky-200 border-sky-500/60'
+            : 'bg-[#161618] text-[#a0a0a6] border-[#34343a] hover:text-white'
+        }`}
+      >
+        <Layers className="w-3 h-3" />
+        <span className="hidden lg:inline">{mode === 'edit' ? 'Layers' : 'View'}</span>
+        {hiddenLayerCount > 0 && (
+          <span className="px-1 rounded bg-sky-500/30 text-[9px] font-mono text-sky-100">
+            -{hiddenLayerCount}
+          </span>
+        )}
+      </button>
+      {showLayersMenu && (
+        <div className="absolute right-0 top-full mt-1.5 w-52 rounded-md border border-[#3c3c44] bg-[#202024]/98 backdrop-blur-md shadow-2xl p-1.5 z-50">
+          <div className="flex items-center justify-between px-2 py-1 border-b border-[#323236] mb-1">
+            <span className="text-[9px] font-mono uppercase tracking-wider text-[#8e8e93]">
+              {mode === 'edit' ? 'CAD Visibility Layers' : 'Visualizer Layers'}
+            </span>
+            {hiddenLayerCount > 0 && (
+              <button
+                type="button"
+                onClick={resetSimLayers}
+                className="text-[9.5px] text-sky-400 hover:text-sky-300 font-medium"
+              >
+                Show All
+              </button>
+            )}
+          </div>
+          {layerItems.map((item) => {
+            const visible = simLayers[item.key];
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => toggleSimLayer(item.key)}
+                className={`w-full flex items-center justify-between px-2 py-1 rounded-sm text-[11px] transition ${
+                  visible
+                    ? 'text-[#e4e4e7] hover:bg-[#2c2c32]'
+                    : 'text-[#6e6e74] hover:bg-[#2a2a30] line-through'
+                }`}
+              >
+                <span>{item.label}</span>
+                {visible ? (
+                  <Eye className="w-3.5 h-3.5 text-sky-400" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5 text-[#5a5a60]" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 
   const isRunning = telemetry?.running ?? false;
   const isEvacuating = telemetry?.evacuating ?? false;
@@ -213,6 +302,8 @@ export function TopBar() {
             <Redo2 className="w-3.5 h-3.5" />
             Redo
           </button>
+          <div className="h-4 w-px bg-[#34343a] mx-1" />
+          {layersDropdown}
         </div>
       ) : (
         <div className="flex items-center gap-1 min-w-0">
@@ -306,78 +397,8 @@ export function TopBar() {
             <span className="hidden lg:inline">Heat</span>
           </button>
 
-          {/* Simulation Visibility / Hide Layers Dropdown */}
-          <div ref={layersMenuRef} className="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowLayersMenu((v) => !v)}
-              title="Show or hide elements in simulation view"
-              className={`px-1.5 py-0.5 rounded-sm text-[10px] font-medium flex items-center gap-1 border transition ${
-                hiddenLayerCount > 0 || showLayersMenu
-                  ? 'bg-sky-500/20 text-sky-200 border-sky-500/60'
-                  : 'bg-[#161618] text-[#a0a0a6] border-[#34343a] hover:text-white'
-              }`}
-            >
-              <Layers className="w-3 h-3" />
-              <span className="hidden lg:inline">View</span>
-              {hiddenLayerCount > 0 && (
-                <span className="px-1 rounded bg-sky-500/30 text-[9px] font-mono text-sky-100">
-                  -{hiddenLayerCount}
-                </span>
-              )}
-            </button>
-            {showLayersMenu && (
-              <div className="absolute right-0 top-full mt-1.5 w-48 rounded-md border border-[#3c3c44] bg-[#202024]/98 backdrop-blur-md shadow-2xl p-1.5 z-50">
-                <div className="flex items-center justify-between px-2 py-1 border-b border-[#323236] mb-1">
-                  <span className="text-[9px] font-mono uppercase tracking-wider text-[#8e8e93]">
-                    Simulation Layers
-                  </span>
-                  {hiddenLayerCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={resetSimLayers}
-                      className="text-[9.5px] text-sky-400 hover:text-sky-300 font-medium"
-                    >
-                      Show All
-                    </button>
-                  )}
-                </div>
-                {(
-                  [
-                    { key: 'crowd', label: 'Crowd' },
-                    { key: 'staff', label: 'Guards & Medics' },
-                    { key: 'zones', label: 'Ranges / Zones' },
-                    { key: 'stages', label: 'Stages' },
-                    { key: 'fences', label: 'Fences & Gates' },
-                    { key: 'roads', label: 'Roads' },
-                    { key: 'adSpots', label: 'Ad Spots' },
-                    { key: 'incidents', label: 'Alarms / Incidents' },
-                  ] as { key: keyof SimLayerVisibility; label: string }[]
-                ).map((item) => {
-                  const visible = simLayers[item.key];
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() => toggleSimLayer(item.key)}
-                      className={`w-full flex items-center justify-between px-2 py-1 rounded-sm text-[11px] transition ${
-                        visible
-                          ? 'text-[#e4e4e7] hover:bg-[#2c2c32]'
-                          : 'text-[#6e6e74] hover:bg-[#2a2a30] line-through'
-                      }`}
-                    >
-                      <span>{item.label}</span>
-                      {visible ? (
-                        <Eye className="w-3.5 h-3.5 text-sky-400" />
-                      ) : (
-                        <EyeOff className="w-3.5 h-3.5 text-[#5a5a60]" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          {/* Visibility / Hide Layers Dropdown */}
+          {layersDropdown}
 
           <select
             value={activeScenario}
@@ -435,6 +456,14 @@ export function TopBar() {
           className="p-1.5 rounded-sm text-[#a0a0a0] hover:text-white hover:bg-[#333336]"
         >
           <Maximize2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={() => setShowPhotoModal(true)}
+          title="Import Scheme from Photo (Gemini AI) / MCP Server"
+          className="px-1.5 py-0.5 rounded-sm text-[10px] text-sky-300 hover:text-white bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/40 flex items-center gap-1 transition"
+        >
+          <ImagePlus className="w-3 h-3" />
+          <span className="hidden xl:inline">Photo AI</span>
         </button>
         <button
           onClick={() => fileRef.current?.click()}
@@ -509,6 +538,7 @@ export function TopBar() {
           <span className="hidden md:inline">{connected ? 'RUST' : 'OFF'}</span>
         </div>
       </div>
+      <PhotoImportModal open={showPhotoModal} onClose={() => setShowPhotoModal(false)} />
     </header>
   );
 }

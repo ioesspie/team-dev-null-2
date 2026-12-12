@@ -15,6 +15,7 @@ import type {
   Stage,
   TelemetrySnapshot,
   Vec2,
+  Zone,
 } from '../types/festival';
 import { PRESETS } from '../presets/presets';
 import {
@@ -79,6 +80,7 @@ export interface SimLayerVisibility {
   crowd: boolean;
   staff: boolean;
   roads: boolean;
+  areaZones: boolean;
   fences: boolean;
   stages: boolean;
   adSpots: boolean;
@@ -90,6 +92,7 @@ export const DEFAULT_SIM_LAYERS: SimLayerVisibility = {
   crowd: true,
   staff: true,
   roads: true,
+  areaZones: true,
   fences: true,
   stages: true,
   adSpots: true,
@@ -169,6 +172,9 @@ interface FestivalState {
   addLand: (points: Vec2[], name?: string) => void;
   updateLand: (id: string, patch: Partial<LandParcel>, recordHistory?: boolean) => void;
   deleteLand: (id: string) => void;
+  addZone: (points: Vec2[], name?: string, color?: string) => void;
+  updateZone: (id: string, patch: Partial<Zone>, recordHistory?: boolean) => void;
+  deleteZone: (id: string) => void;
   addStage: (stage: Stage) => void;
   updateStage: (id: string, patch: Partial<Stage>) => void;
   addFence: (fence: Fence) => void;
@@ -255,6 +261,7 @@ export function createEmptyLayout(): FestivalLayout {
     height: 80,
     site_boundary: [],
     lands: [],
+    zones: [],
     stages: [],
     fences: [],
     roads: [],
@@ -439,6 +446,45 @@ export const useFestivalStore = create<FestivalState>((set) => ({
       const next = normalizeLands(deepClone(state.layout));
       next.lands = (next.lands ?? []).filter((l) => l.id !== id);
       next.site_boundary = next.lands[0]?.points ?? [];
+      return {
+        ...commit(state, next),
+        selectedId: state.selectedId === id ? null : state.selectedId,
+        selectedIds: state.selectedIds.filter((x) => x !== id),
+      };
+    }),
+
+  addZone: (points, name, color) =>
+    set((state) => {
+      if (points.length < 3) return state;
+      const next = deepClone(state.layout);
+      const zones = next.zones ?? [];
+      const palette = ['#38bdf8', '#a855f7', '#10b981', '#f59e0b', '#f43f5e', '#06b6d4', '#eab308'];
+      const id = `zone-${Math.random().toString(36).slice(2, 7)}`;
+      const zone: Zone = {
+        id,
+        name: name ?? `Zone ${zones.length + 1}`,
+        color: color ?? palette[zones.length % palette.length],
+        points: points.map((p) => ({ x: p.x, y: p.y })),
+        opacity: 0.16,
+      };
+      zones.push(zone);
+      next.zones = zones;
+      return { ...commit(state, next), selectedId: id, selectedIds: [id], selectedEdge: null };
+    }),
+
+  updateZone: (id, patch, recordHistory = false) =>
+    set((state) => {
+      const next = deepClone(state.layout);
+      const target = next.zones?.find((z) => z.id === id);
+      if (!target) return state;
+      Object.assign(target, patch);
+      return recordHistory ? commit(state, next) : { layout: next };
+    }),
+
+  deleteZone: (id) =>
+    set((state) => {
+      const next = deepClone(state.layout);
+      next.zones = (next.zones ?? []).filter((z) => z.id !== id);
       return {
         ...commit(state, next),
         selectedId: state.selectedId === id ? null : state.selectedId,
@@ -943,6 +989,7 @@ export const useFestivalStore = create<FestivalState>((set) => ({
       next.stages = next.stages.filter((s) => s.id !== id);
       next.fences = next.fences.filter((f) => f.id !== id);
       next.roads = (next.roads ?? []).filter((r) => r.id !== id);
+      next.zones = (next.zones ?? []).filter((z) => z.id !== id);
       next.guards = next.guards.filter((g) => g.id !== id);
       next.ad_spots = next.ad_spots.filter((a) => a.id !== id);
       next.gates = next.gates.filter((g) => g.id !== id);

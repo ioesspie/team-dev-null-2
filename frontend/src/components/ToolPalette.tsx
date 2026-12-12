@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Car,
   Coffee,
   Compass,
   Crown,
@@ -10,6 +11,7 @@ import {
   Hand,
   HeartPulse,
   LandPlot,
+  Layers,
   ListOrdered,
   LogOut,
   Megaphone,
@@ -89,6 +91,13 @@ const CATEGORIES: ToolCategory[] = [
         shortcut: 'B',
         icon: LandPlot,
       },
+      {
+        id: 'zone',
+        label: 'Zone Area',
+        desc: 'Draw colored & named zones inside the land (snap to nodes/edges)',
+        shortcut: 'Z',
+        icon: Layers,
+      },
     ],
   },
   {
@@ -101,6 +110,13 @@ const CATEGORIES: ToolCategory[] = [
         desc: 'Where people arrive · set arrivals/sec in the inspector',
         shortcut: 'E',
         icon: DoorOpen,
+      },
+      {
+        id: 'gate_parking',
+        label: 'Parking Spot',
+        desc: 'Car park lot · attendees arrive from here and return at closing hours',
+        shortcut: 'C',
+        icon: Car,
       },
       {
         id: 'gate_entrance',

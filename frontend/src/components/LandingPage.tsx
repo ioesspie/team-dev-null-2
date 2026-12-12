@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
-import { Clock, FileJson, FolderOpen, Infinity as InfinityIcon, Plus, Trash2, X } from 'lucide-react';
+import { Clock, FileJson, FolderOpen, ImagePlus, Infinity as InfinityIcon, Plus, Trash2, X } from 'lucide-react';
 import { PRESETS } from '../presets/presets';
+import { PhotoImportModal } from './PhotoImportModal';
 import { TidewatchLogo } from './TidewatchLogo';
 import {
   loadRecents,
@@ -43,6 +44,7 @@ export function LandingPage() {
   const fileRef = useRef<HTMLInputElement>(null);
   const [recents, setRecents] = useState<RecentProject[]>(() => loadRecents());
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showPhotoModal, setShowPhotoModal] = useState(false);
   const [schemeName, setSchemeName] = useState('Untitled Scheme');
   const [selectedSizeId, setSelectedSizeId] = useState<string>('standard');
   const [customW, setCustomW] = useState(120);
@@ -209,6 +211,13 @@ export function LandingPage() {
             >
               <Plus className="w-4 h-4" />
               New Scheme…
+            </button>
+            <button
+              onClick={() => setShowPhotoModal(true)}
+              className="w-full py-2 px-3 rounded-sm bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 text-xs font-medium flex items-center gap-2 transition"
+            >
+              <ImagePlus className="w-4 h-4 text-sky-400" />
+              From Photo (AI / MCP)…
             </button>
             <button
               onClick={() => fileRef.current?.click()}
@@ -419,6 +428,11 @@ export function LandingPage() {
           </div>
         </div>
       )}
+      <PhotoImportModal
+        open={showPhotoModal}
+        onClose={() => setShowPhotoModal(false)}
+        onImported={() => setRecents(loadRecents())}
+      />
     </div>
   );
 }
