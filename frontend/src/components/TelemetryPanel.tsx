@@ -1,4 +1,4 @@
-import { Activity, AlertOctagon, Clock, Flame, Megaphone, Music, ShieldCheck, Users } from 'lucide-react';
+import { Activity, AlertOctagon, Clock, Compass, Flame, Megaphone, Music, ShieldCheck, Users } from 'lucide-react';
 import { simClient } from '../services/simClient';
 import { useFestivalStore } from '../store/useFestivalStore';
 import { CadSlider } from './CadControls';
@@ -13,9 +13,12 @@ export function TelemetryPanel() {
     setShowZones,
     colorMode,
     setColorMode,
+    updateConfig,
     updateAdSpot,
     updateStage,
   } = useFestivalStore();
+
+  const isExploring = telemetry?.exploration_mode ?? Boolean(layout.config.exploration_mode);
 
   const injured = telemetry?.injured_count ?? 0;
   const atRisk = telemetry?.at_risk_count ?? 0;
@@ -36,7 +39,7 @@ export function TelemetryPanel() {
         : 'text-red-400';
 
   return (
-    <aside className="w-76 shrink-0 border-l border-[#333333] bg-[#252526] p-3 overflow-y-auto space-y-3.5 text-[#d4d4d4]">
+    <aside className="w-76 shrink-0 border-l border-[#2e2e32] bg-[#1f1f22] p-3 overflow-y-auto space-y-3.5 text-[#d4d4d4]">
       {/* Festival Clock & Arrival Wave */}
       <div className="rounded-sm border border-[#363638] bg-[#1e1e1e] p-2.5 flex items-center justify-between">
         <div>
@@ -65,6 +68,9 @@ export function TelemetryPanel() {
           <div className="flex items-center justify-end gap-1 text-white font-mono font-medium">
             <Users className="w-3 h-3 text-[#8a8a8a]" />
             {totalAgents}
+            {(telemetry?.vip_count ?? 0) > 0 && (
+              <span className="text-[10px] text-amber-300">({telemetry?.vip_count} VIP)</span>
+            )}
           </div>
           <div className="text-[10px] font-mono">{(telemetry?.sim_time_sec ?? 0).toFixed(1)}s</div>
         </div>
@@ -148,10 +154,11 @@ export function TelemetryPanel() {
 
         {colorMode === 'status' ? (
           <div className="flex flex-wrap gap-2 text-[10px] text-[#9e9e9e] pt-0.5">
-            <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-sky-400 inline-block" /> Walking</span>
-            <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-violet-400 inline-block" /> Queuing</span>
-            <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-emerald-400 inline-block" /> Ad Spot</span>
-            <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-amber-400 inline-block" /> At Risk</span>
+            <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-sky-400 inline-block" /> GA</span>
+            <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-yellow-400 inline-block" /> VIP</span>
+            <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-violet-400 inline-block" /> Queue</span>
+            <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-emerald-400 inline-block" /> Ad</span>
+            <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-amber-500 inline-block" /> Risk</span>
             <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-red-500 inline-block" /> Injured</span>
           </div>
         ) : (
@@ -162,25 +169,47 @@ export function TelemetryPanel() {
           </div>
         )}
 
-        <div className="flex gap-3 pt-1 text-xs">
-          <label className="flex items-center gap-1.5 text-[#cccccc] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showHeatmap}
-              onChange={(e) => setShowHeatmap(e.target.checked)}
-              className="accent-[#e5e5e5]"
-            />
+        <button
+          type="button"
+          onClick={() => {
+            const next = !isExploring;
+            updateConfig({ exploration_mode: next });
+            simClient.setExplorationMode(next);
+          }}
+          className={`w-full py-1.5 px-2.5 rounded-md border text-xs font-medium flex items-center justify-center gap-1.5 transition ${
+            isExploring
+              ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/60'
+              : 'bg-[#161618] text-[#a0a0a6] border-[#34343a] hover:text-white'
+          }`}
+        >
+          <Compass className="w-3.5 h-3.5" />
+          {isExploring ? 'Exploration Mode: ON' : 'Exploration Mode: OFF'}
+        </button>
+
+        <div className="grid grid-cols-2 gap-1.5 pt-1 text-xs">
+          <button
+            type="button"
+            onClick={() => setShowHeatmap(!showHeatmap)}
+            className={`py-1.5 px-2 rounded-md border font-medium flex items-center justify-center gap-1.5 transition ${
+              showHeatmap
+                ? 'bg-amber-500/18 text-amber-300 border-amber-500/60'
+                : 'bg-[#161618] text-[#9e9ea4] border-[#34343a] hover:text-white'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5" />
             Heatmap
-          </label>
-          <label className="flex items-center gap-1.5 text-[#cccccc] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showZones}
-              onChange={(e) => setShowZones(e.target.checked)}
-              className="accent-[#e5e5e5]"
-            />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowZones(!showZones)}
+            className={`py-1.5 px-2 rounded-md border font-medium flex items-center justify-center gap-1.5 transition ${
+              showZones
+                ? 'bg-[#34343a] text-white border-[#686872]'
+                : 'bg-[#161618] text-[#9e9ea4] border-[#34343a] hover:text-white'
+            }`}
+          >
             Zones
-          </label>
+          </button>
         </div>
       </div>
 

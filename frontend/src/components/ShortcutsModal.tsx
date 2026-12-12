@@ -5,39 +5,43 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
   {
     title: 'Drawing & Tools',
     items: [
-      ['V / Esc', 'Select / Cancel'],
-      ['B', 'Draw Land Boundary'],
-      ['L / F', 'Draw Fence Line'],
-      ['X', 'Cut Edge / Delete Item'],
-      ['1 / S', 'Place Main Stage'],
-      ['2', 'Place Second Stage'],
-      ['3', 'Place DJ / Tent Stage'],
-      ['G', 'Place Throttle Guard'],
-      ['R', 'Place Redirect Guard'],
+      ['V / Esc', 'Edit Mode / Cancel'],
+      ['H', 'Drag to Move (Pan Canvas)'],
+      ['B', 'Draw Land Parcel (Close at Start)'],
+      ['L / F', 'Draw Fence (Close at Start)'],
+      ['1 / 2 / 3 / 4', 'Main / Second / Tent / VIP Stage'],
+      ['G / R', 'Static / Moving Guard'],
       ['A', 'Place Advertised Spot'],
-      ['I / E', 'Place Entrance Gate'],
-      ['O', 'Place Exit Gate'],
-      ['Del / Backspace', 'Delete Selected'],
+      ['I / K / O', 'Entrance / VIP Entrance / Exit'],
+      ['Del / Backspace', 'Delete Selected Item / Edge'],
     ],
   },
   {
-    title: 'CAD & Navigation',
+    title: 'Edit & CAD Precision',
     items: [
+      ['Ctrl+C / Ctrl+V', 'Copy / Paste Selected'],
+      ['Ctrl+D', 'Duplicate Selected'],
+      ['Ctrl+A', 'Select All'],
+      ['Ctrl+Z / Ctrl+Y', 'Undo / Redo'],
+      ['Ctrl+S', 'Export JSON Scheme'],
+      ['Arrow / Shift+Arrow', 'Nudge 1m / 5m'],
+      ['[ / ]', 'Rotate Selected -15° / +15°'],
       ['F8 / Hold Shift', 'Ortho Mode (90° Lock)'],
       ['F9', 'Toggle 1m Grid Snap'],
+    ],
+  },
+  {
+    title: 'View & Simulation',
+    items: [
       ['Space + Drag / Right-Drag', 'Pan Infinite Canvas'],
       ['Scroll / + / -', 'Zoom In / Out'],
       ['0 / Home', 'Zoom to Fit Site'],
-      ['Ctrl+Z / Ctrl+Y', 'Undo / Redo'],
-    ],
-  },
-  {
-    title: 'Simulation',
-    items: [
-      ['Tab', 'Switch Blueprint ↔ Simulate'],
+      ['M', 'Toggle Simulation Settings'],
+      ['Tab', 'Switch CAD ↔ Simulate'],
       ['Space', 'Play / Pause (in Sim Mode)'],
       ['H', 'Toggle Density Heatmap'],
-      ['P', 'Toggle Status / Personality Color'],
+      ['P', 'Toggle Status / Trait Color'],
+      ['Z', 'Toggle Guard & Ad Zones'],
       ['?', 'Toggle This Cheat Sheet'],
     ],
   },
@@ -54,14 +58,14 @@ export function ShortcutsModal() {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl rounded-sm border border-[#3c3c3c] bg-[#252526] shadow-2xl p-5 space-y-4"
+        className="w-full max-w-3xl rounded-sm border border-[#3c3c3c] bg-[#252526] shadow-2xl p-5 space-y-4"
       >
         <div className="flex items-center justify-between border-b border-[#333333] pb-3">
           <div>
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[#e5e5e5]">
               Keyboard Shortcuts
             </h2>
-            <p className="text-[11px] text-[#8a8a8a]">CAD & Simulation Hotkeys</p>
+            <p className="text-[11px] text-[#8a8a8a]">TIDEWATCH CAD & Simulation Hotkeys</p>
           </div>
           <button
             onClick={() => setShowShortcuts(false)}

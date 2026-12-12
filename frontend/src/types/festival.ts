@@ -3,7 +3,7 @@ export interface Vec2 {
   y: number;
 }
 
-export type StageKind = 'main' | 'second' | 'tent';
+export type StageKind = 'main' | 'second' | 'tent' | 'vip';
 export type StageShape = 'rect' | 'rounded' | 'arc' | 'octagon';
 
 export interface Stage {
@@ -16,6 +16,10 @@ export interface Stage {
   height: number;
   rotation?: number;
   corner_radius?: number;
+  /** Per-corner border radii in meters: [TL, TR, BR, BL] or one per custom_points vertex */
+  corner_radii?: number[];
+  /** Optional custom polygon vertices in stage-local coordinates relative to stage center */
+  custom_points?: Vec2[];
   shape?: StageShape;
   capacity: number;
   popularity: number;
@@ -25,6 +29,7 @@ export interface Stage {
 export interface Fence {
   id: string;
   points: Vec2[];
+  vip?: boolean;
 }
 
 export type GuardMode = 'throttle' | 'redirect';
@@ -38,6 +43,8 @@ export interface Guard {
   mode: GuardMode;
   redirect_angle: number;
   queue_capacity?: number;
+  mobile?: boolean;
+  patrol_route?: Vec2[];
 }
 
 export interface AdSpot {
@@ -52,7 +59,7 @@ export interface AdSpot {
   active: boolean;
 }
 
-export type GateKind = 'entrance' | 'exit';
+export type GateKind = 'entrance' | 'vip_entrance' | 'exit';
 
 export interface Gate {
   id: string;
@@ -68,15 +75,24 @@ export interface Gate {
 export interface SimConfig {
   target_crowd_size: number;
   difficult_ratio: number;
+  vip_ratio?: number;
   injury_density_threshold: number;
   injury_exposure_seconds: number;
   speed_multiplier: number;
+  exploration_mode?: boolean;
+}
+
+export interface LandParcel {
+  id: string;
+  name: string;
+  points: Vec2[];
 }
 
 export interface FestivalLayout {
   width: number;
   height: number;
   site_boundary: Vec2[];
+  lands?: LandParcel[];
   stages: Stage[];
   fences: Fence[];
   guards: Guard[];
@@ -110,7 +126,9 @@ export interface TelemetrySnapshot {
   world_height?: number;
   running: boolean;
   evacuating: boolean;
+  exploration_mode?: boolean;
   total_agents: number;
+  vip_count?: number;
   queued_count: number;
   injured_count: number;
   at_risk_count: number;
@@ -140,22 +158,26 @@ export interface SimFrame {
   personalities: Uint8Array;
   /** Uint8Array: density * 32 per 2m x 2m cell */
   heatmap: Uint8Array;
+  /** Packed Float32Array [gx0, gy0, gx1, gy1, ...] for live patrolling guards */
+  guardPositions: Float32Array;
 }
 
 export type AppMode = 'edit' | 'simulate';
 
 export type EditorTool =
   | 'select'
+  | 'pan'
   | 'land'
   | 'fence'
   | 'stage_main'
   | 'stage_second'
   | 'stage_tent'
+  | 'stage_vip'
   | 'guard_throttle'
   | 'guard_redirect'
   | 'ad_spot'
   | 'gate_entrance'
-  | 'gate_exit'
-  | 'delete';
+  | 'gate_vip'
+  | 'gate_exit';
 
 export type ColorMode = 'status' | 'personality';

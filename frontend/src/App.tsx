@@ -1,26 +1,37 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { BlueprintCanvas } from './components/BlueprintCanvas';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LandingPage } from './components/LandingPage';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { TelemetryPanel } from './components/TelemetryPanel';
+import { TidewatchLogo } from './components/TidewatchLogo';
 import { ToolPalette } from './components/ToolPalette';
 import { TopBar } from './components/TopBar';
 import { saveRecentProject } from './services/recents';
 import { simClient } from './services/simClient';
-import { useFestivalStore } from './store/useFestivalStore';
-
-const AUTOSAVE_KEY = 'tidewatch_autosave_v1';
+import { SESSION_STORAGE_KEY, useFestivalStore } from './store/useFestivalStore';
 
 export default function App() {
   const page = useFestivalStore((s) => s.page);
   const mode = useFestivalStore((s) => s.mode);
+  const connected = useFestivalStore((s) => s.connected);
+  const telemetry = useFestivalStore((s) => s.telemetry);
+  const [booting, setBooting] = useState(true);
 
   useEffect(() => {
-    const unsubStatus = simClient.onStatus((connected) => {
-      useFestivalStore.getState().setConnected(connected);
-      if (connected) {
-        simClient.loadLayout(useFestivalStore.getState().layout);
+    const t = window.setTimeout(() => setBooting(false), 380);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    const unsubStatus = simClient.onStatus((isConn) => {
+      useFestivalStore.getState().setConnected(isConn);
+      if (isConn) {
+        const cur = useFestivalStore.getState();
+        simClient.loadLayout(cur.layout);
+        if (cur.page === 'workspace' && cur.mode === 'simulate') {
+          simClient.start();
+        }
       }
     });
     const unsubTel = simClient.onTelemetry((tel) => {
@@ -39,41 +50,68 @@ export default function App() {
     };
   }, []);
 
-  // Auto-save layout & projectName changes to localStorage (Recent Projects + active session)
+  // Auto-save full session state (page, mode, projectName, layout) so reload restores exactly where you were
   useEffect(() => {
     let timer: number | null = null;
     let prevLayout = useFestivalStore.getState().layout;
     let prevName = useFestivalStore.getState().projectName;
+    let prevPage = useFestivalStore.getState().page;
+    let prevMode = useFestivalStore.getState().mode;
+
+    const persistSession = () => {
+      const cur = useFestivalStore.getState();
+      const name = cur.projectName.trim() || 'Untitled Scheme';
+      if (cur.page === 'workspace') {
+        saveRecentProject(name, cur.layout);
+      }
+      try {
+        localStorage.setItem(
+          SESSION_STORAGE_KEY,
+          JSON.stringify({
+            page: cur.page,
+            mode: cur.mode,
+            projectName: name,
+            layout: cur.layout,
+          }),
+        );
+      } catch {
+        // ignore quota errors
+      }
+      useFestivalStore.getState().setSaveStatus('saved');
+    };
 
     const unsub = useFestivalStore.subscribe((state) => {
-      if (state.page !== 'workspace') return;
-      if (state.layout === prevLayout && state.projectName === prevName) return;
+      const pageOrModeChanged = state.page !== prevPage || state.mode !== prevMode;
+      const contentChanged = state.layout !== prevLayout || state.projectName !== prevName;
+      if (!pageOrModeChanged && !contentChanged) return;
+
       prevLayout = state.layout;
       prevName = state.projectName;
+      prevPage = state.page;
+      prevMode = state.mode;
+
+      if (pageOrModeChanged) {
+        persistSession();
+        return;
+      }
 
       if (state.saveStatus !== 'saving') {
         useFestivalStore.getState().setSaveStatus('saving');
       }
       if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        const cur = useFestivalStore.getState();
-        const name = cur.projectName.trim() || 'Untitled Scheme';
-        saveRecentProject(name, cur.layout);
-        try {
-          localStorage.setItem(
-            AUTOSAVE_KEY,
-            JSON.stringify({ projectName: name, layout: cur.layout, updatedAt: Date.now() }),
-          );
-        } catch {
-          // ignore quota errors
-        }
-        useFestivalStore.getState().setSaveStatus('saved');
-      }, 600);
+      timer = window.setTimeout(persistSession, 150);
     });
 
+    const onBeforeUnload = () => persistSession();
+    window.addEventListener('beforeunload', onBeforeUnload);
+
     return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
       unsub();
-      if (timer !== null) window.clearTimeout(timer);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        persistSession();
+      }
     };
   }, []);
 
@@ -90,31 +128,70 @@ export default function App() {
 
       const store = useFestivalStore.getState();
 
-      // Undo / Redo
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) store.redo();
-        else store.undo();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        store.redo();
-        return;
-      }
-
-      // Select All (Ctrl+A) in Edit Mode
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && store.mode === 'edit') {
-        e.preventDefault();
-        const allIds = [
-          ...store.layout.stages.map((s) => s.id),
-          ...store.layout.fences.map((f) => f.id),
-          ...store.layout.guards.map((g) => g.id),
-          ...store.layout.ad_spots.map((a) => a.id),
-          ...store.layout.gates.map((g) => g.id),
-        ];
-        store.setSelectedIds(allIds);
-        return;
+      // Copy / Paste / Duplicate / Select All / Save Export
+      if (e.ctrlKey || e.metaKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) store.redo();
+          else store.undo();
+          return;
+        }
+        if (key === 'y') {
+          e.preventDefault();
+          store.redo();
+          return;
+        }
+        if (key === 'c' && store.mode === 'edit') {
+          e.preventDefault();
+          store.copySelected();
+          return;
+        }
+        if (key === 'v' && store.mode === 'edit') {
+          e.preventDefault();
+          store.pasteClipboard();
+          return;
+        }
+        if (key === 'd' && store.mode === 'edit') {
+          e.preventDefault();
+          store.duplicateSelected();
+          return;
+        }
+        if (key === 'a' && store.mode === 'edit') {
+          e.preventDefault();
+          const allIds = [
+            ...store.layout.stages.map((s) => s.id),
+            ...store.layout.fences.map((f) => f.id),
+            ...store.layout.guards.map((g) => g.id),
+            ...store.layout.ad_spots.map((a) => a.id),
+            ...store.layout.gates.map((g) => g.id),
+          ];
+          store.setSelectedIds(allIds);
+          return;
+        }
+        if (key === 's') {
+          e.preventDefault();
+          const clean = store.projectName.trim() || 'tidewatch-scheme';
+          saveRecentProject(clean, store.layout);
+          const slug =
+            clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') ||
+            'tidewatch-scheme';
+          const blob = new Blob([JSON.stringify(store.layout, null, 2)], {
+            type: 'application/json',
+          });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${slug}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          return;
+        }
+        if (key === '0') {
+          e.preventDefault();
+          store.triggerFitView();
+          return;
+        }
       }
 
       // Function keys (AutoCAD standards)
@@ -179,7 +256,50 @@ export default function App() {
           store.setShowHeatmap(!store.showHeatmap);
         } else if (e.key.toLowerCase() === 'p') {
           store.setColorMode(store.colorMode === 'status' ? 'personality' : 'status');
+        } else if (e.key.toLowerCase() === 'z') {
+          store.setShowZones(!store.showZones);
         }
+        return;
+      }
+
+      // Arrow key precision nudging (1m, or 5m with Shift)
+      const nudgeStep = e.shiftKey ? 5 : 1;
+      if (e.key === 'ArrowLeft' && store.selectedIds.length > 0) {
+        e.preventDefault();
+        store.nudgeSelected(-nudgeStep, 0);
+        return;
+      }
+      if (e.key === 'ArrowRight' && store.selectedIds.length > 0) {
+        e.preventDefault();
+        store.nudgeSelected(nudgeStep, 0);
+        return;
+      }
+      if (e.key === 'ArrowUp' && store.selectedIds.length > 0) {
+        e.preventDefault();
+        store.nudgeSelected(0, nudgeStep);
+        return;
+      }
+      if (e.key === 'ArrowDown' && store.selectedIds.length > 0) {
+        e.preventDefault();
+        store.nudgeSelected(0, -nudgeStep);
+        return;
+      }
+
+      // Quick 15° rotation ([ / ])
+      if (e.key === '[' && store.selectedIds.length > 0) {
+        e.preventDefault();
+        store.rotateSelectedBy(-Math.PI / 12);
+        return;
+      }
+      if (e.key === ']' && store.selectedIds.length > 0) {
+        e.preventDefault();
+        store.rotateSelectedBy(Math.PI / 12);
+        return;
+      }
+
+      // Toggle Simulation Settings panel (M)
+      if (e.key.toLowerCase() === 'm') {
+        store.setShowSettings(!store.showSettings);
         return;
       }
 
@@ -188,6 +308,9 @@ export default function App() {
         case 'v':
           store.setActiveTool('select');
           break;
+        case 'h':
+          store.setActiveTool('pan');
+          break;
         case 'b':
           store.setActiveTool('land');
           break;
@@ -195,8 +318,8 @@ export default function App() {
         case 'f':
           store.setActiveTool('fence');
           break;
-        case 'x':
-          store.setActiveTool('delete');
+        case 'k':
+          store.setActiveTool('gate_vip');
           break;
         case '1':
         case 's':
@@ -208,6 +331,9 @@ export default function App() {
         case '3':
           store.setActiveTool('stage_tent');
           break;
+        case '4':
+          store.setActiveTool('stage_vip');
+          break;
         case 'g':
           store.setActiveTool('guard_throttle');
           break;
@@ -218,7 +344,6 @@ export default function App() {
           store.setActiveTool('ad_spot');
           break;
         case 'i':
-        case 'e':
           store.setActiveTool('gate_entrance');
           break;
         case 'o':
@@ -226,10 +351,26 @@ export default function App() {
           break;
         case 'delete':
         case 'backspace':
-          if (store.selectedIds.length > 1) {
+          if (store.selectedEdge) {
+            e.preventDefault();
+            store.deleteFenceEdge(store.selectedEdge.fenceId, store.selectedEdge.edgeIndex);
+          } else if (store.selectedIds.length > 1) {
+            e.preventDefault();
             store.deleteEntities(store.selectedIds);
-          } else if (store.selectedId && store.selectedId !== '__site_boundary__') {
-            store.deleteEntity(store.selectedId);
+          } else if (store.selectedId) {
+            e.preventDefault();
+            if (
+              store.selectedId === '__site_boundary__' ||
+              store.layout.lands?.some((l) => l.id === store.selectedId)
+            ) {
+              const targetId =
+                store.selectedId === '__site_boundary__'
+                  ? (store.layout.lands?.[0]?.id ?? '__site_boundary__')
+                  : store.selectedId;
+              store.deleteLand(targetId);
+            } else {
+              store.deleteEntity(store.selectedId);
+            }
           }
           break;
       }
@@ -239,17 +380,46 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  if (booting) {
+    return (
+      <div className="h-screen w-screen bg-[#1e1e1e] text-[#d4d4d4] flex flex-col items-center justify-center gap-3 select-none">
+        <TidewatchLogo className="w-10 h-10 text-white animate-pulse" />
+        <div className="text-xs font-semibold tracking-[0.22em] text-white">TIDEWATCH</div>
+        <div className="w-36 h-0.5 bg-[#303033] overflow-hidden rounded-full">
+          <div className="h-full w-1/2 bg-[#d4d4d4] animate-pulse" />
+        </div>
+        <div className="text-[10px] font-mono text-[#7a7a7e]">RESTORING WORKSPACE…</div>
+      </div>
+    );
+  }
+
   if (page === 'landing') {
     return <LandingPage />;
   }
 
+  const showSimLoading = mode === 'simulate' && (!connected || !telemetry);
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
       <TopBar />
-      <div className="flex-1 flex min-h-0">
+      <div className="relative flex-1 flex min-h-0">
         <ToolPalette />
         <BlueprintCanvas />
         {mode === 'edit' ? <InspectorPanel /> : <TelemetryPanel />}
+
+        {showSimLoading && (
+          <div className="absolute inset-0 z-40 bg-[#18181a]/85 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2.5 select-none">
+            <TidewatchLogo className="w-8 h-8 text-white animate-pulse" />
+            <div className="text-xs font-mono tracking-wider text-white">
+              {connected ? 'INITIALIZING SIMULATION…' : 'CONNECTING TO RUST ENGINE…'}
+            </div>
+            <div className="text-[10px] font-mono text-[#8a8a8e]">
+              {connected
+                ? 'Building flow fields & crowd physics'
+                : 'Waiting for ws://localhost:3001/ws/sim'}
+            </div>
+          </div>
+        )}
       </div>
       <ShortcutsModal />
     </div>

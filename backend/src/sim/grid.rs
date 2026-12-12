@@ -1,4 +1,4 @@
-use crate::model::{FestivalLayout, Vec2};
+use crate::model::{FestivalLayout, GateKind, Vec2};
 
 #[derive(Debug, Clone, Copy)]
 pub struct OrientedBox {
@@ -26,6 +26,15 @@ pub struct NavGrid {
 
 impl NavGrid {
     pub fn from_layout(layout: &FestivalLayout, cell_size: f32) -> Self {
+        Self::from_layout_with_vip(layout, cell_size, false)
+    }
+
+    /// Build obstacle grid. When `allow_vip_pass` is true, VIP fences are passable (for VIP attendees).
+    pub fn from_layout_with_vip(
+        layout: &FestivalLayout,
+        cell_size: f32,
+        allow_vip_pass: bool,
+    ) -> Self {
         let (origin_x, origin_y, world_w, world_h) = layout.world_bounds();
         let cols = (world_w / cell_size).ceil().max(1.0) as usize;
         let rows = (world_h / cell_size).ceil().max(1.0) as usize;
@@ -79,22 +88,79 @@ impl NavGrid {
             }
         }
 
-        // If a custom closed land boundary polygon is defined, block outside cells & add perimeter edges
-        if layout.site_boundary.len() >= 3 {
-            let poly = &layout.site_boundary;
+        // VIP Entrance gates:
+        // - For General Admission (`allow_vip_pass == false`): solid barrier across the gate width!
+        // - For VIP attendees (`allow_vip_pass == true`): carves an open passable doorway (even through fences)!
+        for gate in &layout.gates {
+            if gate.kind != GateKind::VipEntrance {
+                continue;
+            }
+            let half_w = (gate.width * 0.5).max(2.0);
+            let dir_x = -gate.rotation.sin();
+            let dir_y = gate.rotation.cos();
+            let a = Vec2::new(gate.x - dir_x * half_w, gate.y - dir_y * half_w);
+            let b = Vec2::new(gate.x + dir_x * half_w, gate.y + dir_y * half_w);
+
+            if !allow_vip_pass {
+                // Block GA attendees from entering through the VIP entrance
+                fence_segments.push((a, b));
+                rasterize_segment(&mut blocked, cols, rows, origin_x, origin_y, cell_size, a, b);
+            } else {
+                // Carve an open doorway on the VIP nav grid so VIPs can walk right through!
+                let carve_r = half_w + 1.2;
+                let min_c = (((gate.x - carve_r - origin_x) / cell_size).floor().max(0.0) as usize).min(cols - 1);
+                let max_c = (((gate.x + carve_r - origin_x) / cell_size).ceil().max(0.0) as usize).min(cols);
+                let min_r = (((gate.y - carve_r - origin_y) / cell_size).floor().max(0.0) as usize).min(rows - 1);
+                let max_r = (((gate.y + carve_r - origin_y) / cell_size).ceil().max(0.0) as usize).min(rows);
+                for r in min_r..max_r {
+                    let wy = origin_y + (r as f32 + 0.5) * cell_size;
+                    for c in min_c..max_c {
+                        let wx = origin_x + (c as f32 + 0.5) * cell_size;
+                        if dist_to_seg(Vec2::new(wx, wy), a, b) <= 1.6 {
+                            blocked[r * cols + c] = false;
+                        }
+                    }
+                }
+                // Also remove fence segments that overlap the VIP doorway for VIP physics
+                fence_segments.retain(|&(fa, fb)| {
+                    let mid = Vec2::new((fa.x + fb.x) * 0.5, (fa.y + fb.y) * 0.5);
+                    dist_to_seg(mid, a, b) > 1.8 && dist_to_seg(Vec2::new(gate.x, gate.y), fa, fb) > 1.8
+                });
+            }
+        }
+
+        // Collect active land polygons (multiple `lands` if present, else fallback to `site_boundary`)
+        let land_polys: Vec<&[Vec2]> = if !layout.lands.is_empty() {
+            layout
+                .lands
+                .iter()
+                .filter(|l| l.points.len() >= 3)
+                .map(|l| l.points.as_slice())
+                .collect()
+        } else if layout.site_boundary.len() >= 3 {
+            vec![layout.site_boundary.as_slice()]
+        } else {
+            Vec::new()
+        };
+
+        // Block cells outside ALL land parcels & add perimeter walls for each land parcel
+        if !land_polys.is_empty() {
             for r in 0..rows {
                 let wy = origin_y + (r as f32 + 0.5) * cell_size;
                 for c in 0..cols {
                     let wx = origin_x + (c as f32 + 0.5) * cell_size;
-                    if !point_in_polygon(wx, wy, poly) {
+                    let inside_any = land_polys.iter().any(|poly| point_in_polygon(wx, wy, poly));
+                    if !inside_any {
                         blocked[r * cols + c] = true;
                     }
                 }
             }
-            for i in 0..poly.len() {
-                let a = poly[i];
-                let b = poly[(i + 1) % poly.len()];
-                fence_segments.push((a, b));
+            for poly in &land_polys {
+                for i in 0..poly.len() {
+                    let a = poly[i];
+                    let b = poly[(i + 1) % poly.len()];
+                    fence_segments.push((a, b));
+                }
             }
         }
 
@@ -242,6 +308,12 @@ fn rasterize_segment(
             blocked[r as usize * cols + c as usize] = true;
         }
     }
+}
+
+#[inline]
+fn dist_to_seg(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let c = closest_point_on_segment(p, a, b);
+    ((p.x - c.x) * (p.x - c.x) + (p.y - c.y) * (p.y - c.y)).sqrt()
 }
 
 #[inline]

@@ -61,19 +61,22 @@ export function LandingPage() {
     const w = Math.max(40, Math.min(500, Number(customW) || 120));
     const h = Math.max(40, Math.min(500, Number(customH) || 80));
 
+    const halfW = Math.round(w / 2);
+    const halfH = Math.round(h / 2);
     const stageW = Math.min(20, Math.max(12, Math.round(w * 0.13)));
     const stageH = Math.min(32, Math.max(16, Math.round(h * 0.3)));
 
     const layout: FestivalLayout = {
       width: isInfinite ? 260 : w,
       height: isInfinite ? 180 : h,
+      // Centered around (0, 0) so all 4 quadrants of the UCS axes are buildable immediately
       site_boundary: isInfinite
         ? []
         : [
-            { x: 0, y: 0 },
-            { x: w, y: 0 },
-            { x: w, y: h },
-            { x: 0, y: h },
+            { x: -halfW, y: -halfH },
+            { x: halfW, y: -halfH },
+            { x: halfW, y: halfH },
+            { x: -halfW, y: halfH },
           ],
       stages: isInfinite
         ? []
@@ -82,8 +85,8 @@ export function LandingPage() {
               id: 'stage-main',
               name: 'Main Stage',
               kind: 'main',
-              x: Math.max(20, w - stageW - 8),
-              y: Math.round((h - stageH) / 2),
+              x: halfW - stageW - 8,
+              y: -Math.round(stageH / 2),
               width: stageW,
               height: stageH,
               capacity: 1200,
@@ -101,8 +104,8 @@ export function LandingPage() {
               id: 'gate-in-1',
               name: 'Main Entrance',
               kind: 'entrance',
-              x: 8,
-              y: Math.round(h / 2),
+              x: -halfW + 8,
+              y: 0,
               width: 10,
               spawn_rate: 40,
             },
@@ -110,8 +113,8 @@ export function LandingPage() {
               id: 'gate-out-1',
               name: 'South Exit',
               kind: 'exit',
-              x: Math.round(w / 2),
-              y: h - 6,
+              x: 0,
+              y: halfH - 6,
               width: 10,
               spawn_rate: 0,
             },

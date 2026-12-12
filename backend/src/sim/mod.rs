@@ -63,6 +63,8 @@ mod tests {
             mode: GuardMode::Redirect,
             redirect_angle: -1.3, // push north toward ad spot
             queue_capacity: 16,
+            mobile: true,
+            patrol_route: Vec::new(),
         });
 
         let mut engine = SimEngine::with_seed(layout, 11);
@@ -124,5 +126,133 @@ mod tests {
             "expected headliner rush ({rush_mult}) to be much higher than early hours ({early_mult})"
         );
         assert!(saw_queue, "expected realistic queues to form at gates/booths");
+    }
+
+    #[test]
+    fn agents_move_across_all_four_quadrants() {
+        use crate::model::{Gate, GateKind, LandParcel, Stage, StageKind, StageShape, Vec2};
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.fences.clear();
+        layout.ad_spots.clear();
+        layout.guards.clear();
+        layout.lands = vec![LandParcel {
+            id: "land-4q".into(),
+            name: "Centered Grounds".into(),
+            points: vec![
+                Vec2::new(-60.0, -40.0),
+                Vec2::new(60.0, -40.0),
+                Vec2::new(60.0, 40.0),
+                Vec2::new(-60.0, 40.0),
+            ],
+        }];
+        layout.site_boundary = layout.lands[0].points.clone();
+        layout.gates = vec![Gate {
+            id: "g-in".into(),
+            name: "NW Gate".into(),
+            kind: GateKind::Entrance,
+            x: -45.0,
+            y: -25.0,
+            width: 10.0,
+            rotation: 0.0,
+            spawn_rate: 50.0,
+        }];
+        layout.stages = vec![
+            Stage {
+                id: "s-se".into(),
+                name: "SE Stage".into(),
+                kind: StageKind::Main,
+                x: 25.0,
+                y: 10.0,
+                width: 14.0,
+                height: 20.0,
+                rotation: 0.0,
+                corner_radius: 0.0,
+                corner_radii: vec![],
+                custom_points: vec![],
+                shape: StageShape::Rect,
+                capacity: 1000,
+                popularity: 1.0,
+                active: true,
+            },
+            Stage {
+                id: "s-ne".into(),
+                name: "NE Stage".into(),
+                kind: StageKind::Second,
+                x: 25.0,
+                y: -30.0,
+                width: 14.0,
+                height: 16.0,
+                rotation: 0.0,
+                corner_radius: 0.0,
+                corner_radii: vec![],
+                custom_points: vec![],
+                shape: StageShape::Rect,
+                capacity: 1000,
+                popularity: 1.0,
+                active: true,
+            },
+        ];
+        layout.config.target_crowd_size = 300;
+
+        let mut engine = SimEngine::with_seed(layout, 123);
+        for _ in 0..900 {
+            engine.step(1.0 / 30.0);
+        }
+        let has_neg_x = engine.agents.iter().any(|a| a.pos.x < -5.0);
+        let has_pos_x = engine.agents.iter().any(|a| a.pos.x > 5.0);
+        let has_neg_y = engine.agents.iter().any(|a| a.pos.y < -5.0);
+        let has_pos_y = engine.agents.iter().any(|a| a.pos.y > 5.0);
+        assert!(has_neg_x && has_pos_x && has_neg_y && has_pos_y,
+            "expected agents across all 4 quadrants: -x={has_neg_x}, +x={has_pos_x}, -y={has_neg_y}, +y={has_pos_y}");
+    }
+
+    #[test]
+    fn guard_follows_custom_patrol_route() {
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.guards.push(Guard {
+            id: "g-patrol".into(),
+            name: "Patrol 1".into(),
+            x: 20.0,
+            y: 20.0,
+            radius: 10.0,
+            mode: GuardMode::Redirect,
+            redirect_angle: 0.0,
+            queue_capacity: 16,
+            mobile: true,
+            patrol_route: vec![crate::model::Vec2::new(35.0, 20.0), crate::model::Vec2::new(35.0, 35.0)],
+        });
+        let mut engine = SimEngine::with_seed(layout, 42);
+        let mut reached_wp1 = false;
+        let mut reached_wp2 = false;
+        for _ in 0..600 {
+            engine.step(1.0 / 30.0);
+            let p = engine.guard_positions[0];
+            if (p.x - 35.0).hypot(p.y - 20.0) < 1.2 {
+                reached_wp1 = true;
+            }
+            if (p.x - 35.0).hypot(p.y - 35.0) < 1.2 {
+                reached_wp2 = true;
+            }
+        }
+        assert!(reached_wp1 && reached_wp2, "guard should visit all custom patrol waypoints");
+    }
+
+    #[test]
+    fn exploration_mode_spreads_crowd_across_grounds() {
+        let mut layout = FestivalLayout::bottleneck_demo();
+        layout.config.target_crowd_size = 400;
+        layout.config.exploration_mode = true;
+
+        let mut engine = SimEngine::with_seed(layout, 99);
+        for _ in 0..750 {
+            engine.step(1.0 / 30.0);
+        }
+        let exploring_count = engine
+            .agents
+            .iter()
+            .filter(|a| matches!(a.goal, crate::sim::engine::AgentGoal::Explore(_)))
+            .count();
+        assert!(exploring_count > 50, "expected exploring agents, got {exploring_count}");
+        assert!(engine.telemetry().exploration_mode, "telemetry should report exploration_mode=true");
     }
 }

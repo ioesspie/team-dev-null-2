@@ -99,6 +99,10 @@ export class SimClient {
     this.send({ type: 'set_evacuating', evacuating });
   }
 
+  setExplorationMode(enabled: boolean) {
+    this.send({ type: 'set_exploration_mode', enabled });
+  }
+
   updateConfig(config: SimConfig) {
     this.send({ type: 'update_config', config });
   }
@@ -157,7 +161,23 @@ function decodeBinaryFrame(buf: ArrayBuffer): SimFrame | null {
     offset += 10;
   }
 
-  const heatmap = new Uint8Array(buf, offset, hmCols * hmRows);
+  const heatmapLen = hmCols * hmRows;
+  const heatmap = new Uint8Array(buf, offset, heatmapLen);
+  offset += heatmapLen;
+
+  let guardPositions = new Float32Array(0);
+  if (offset + 2 <= buf.byteLength) {
+    const guardCount = view.getUint16(offset, true);
+    offset += 2;
+    if (offset + guardCount * 8 <= buf.byteLength) {
+      guardPositions = new Float32Array(guardCount * 2);
+      for (let i = 0; i < guardCount; i++) {
+        guardPositions[i * 2] = view.getFloat32(offset, true);
+        guardPositions[i * 2 + 1] = view.getFloat32(offset + 4, true);
+        offset += 8;
+      }
+    }
+  }
 
   return {
     agentCount,
@@ -170,6 +190,7 @@ function decodeBinaryFrame(buf: ArrayBuffer): SimFrame | null {
     states,
     personalities,
     heatmap,
+    guardPositions,
   };
 }
 

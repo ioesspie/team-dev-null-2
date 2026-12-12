@@ -1,4 +1,73 @@
+import { useEffect, useRef } from 'react';
 import { Minus, Plus } from 'lucide-react';
+
+interface HoldButtonProps {
+  onStep: () => void;
+  className: string;
+  title: string;
+  children: React.ReactNode;
+}
+
+/**
+ * Fires once immediately on pointer down, then rapidly repeats while held.
+ * Uses a ref for `onStep` so repeated ticks always read the latest state value.
+ */
+function HoldButton({ onStep, className, title, children }: HoldButtonProps) {
+  const stepRef = useRef(onStep);
+  stepRef.current = onStep;
+
+  const delayTimerRef = useRef<number | null>(null);
+  const repeatTimerRef = useRef<number | null>(null);
+
+  const stop = () => {
+    if (delayTimerRef.current !== null) {
+      window.clearTimeout(delayTimerRef.current);
+      delayTimerRef.current = null;
+    }
+    if (repeatTimerRef.current !== null) {
+      window.clearInterval(repeatTimerRef.current);
+      repeatTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => stop, []);
+
+  const start = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    stop();
+    stepRef.current();
+
+    let ticks = 0;
+    delayTimerRef.current = window.setTimeout(() => {
+      repeatTimerRef.current = window.setInterval(() => {
+        ticks += 1;
+        stepRef.current();
+        // Second gear acceleration after holding ~0.7s
+        if (ticks === 12 && repeatTimerRef.current !== null) {
+          window.clearInterval(repeatTimerRef.current);
+          repeatTimerRef.current = window.setInterval(() => {
+            stepRef.current();
+          }, 28);
+        }
+      }, 60);
+    }, 280);
+  };
+
+  return (
+    <button
+      type="button"
+      onPointerDown={start}
+      onPointerUp={stop}
+      onPointerLeave={stop}
+      onPointerCancel={stop}
+      className={className}
+      title={title}
+    >
+      {children}
+    </button>
+  );
+}
 
 interface CadStepperProps {
   label?: string;
@@ -28,14 +97,13 @@ export function CadStepper({
     <div className="block text-xs">
       {label && <div className="text-[#9e9e9e] mb-1 text-[11px]">{label}</div>}
       <div className="flex items-stretch rounded-sm border border-[#3e3e40] bg-[#1e1e1e] overflow-hidden">
-        <button
-          type="button"
-          onClick={() => onChange(clamp(value - step))}
-          className="px-2 bg-[#2a2a2d] hover:bg-[#38383c] text-[#cccccc] hover:text-white border-r border-[#3e3e40] flex items-center justify-center transition"
-          title="Decrease"
+        <HoldButton
+          onStep={() => onChange(clamp(value - step))}
+          className="px-2 bg-[#2a2a2d] hover:bg-[#38383c] active:bg-[#48484d] text-[#cccccc] hover:text-white border-r border-[#3e3e40] flex items-center justify-center transition"
+          title="Decrease (hold to repeat)"
         >
           <Minus className="w-3 h-3" />
-        </button>
+        </HoldButton>
         <div className="flex-1 flex items-center justify-center px-1.5 min-w-0">
           <input
             type="number"
@@ -49,14 +117,13 @@ export function CadStepper({
           />
           {unit && <span className="text-[10px] font-mono text-[#7a7a7e] pr-0.5">{unit}</span>}
         </div>
-        <button
-          type="button"
-          onClick={() => onChange(clamp(value + step))}
-          className="px-2 bg-[#2a2a2d] hover:bg-[#38383c] text-[#cccccc] hover:text-white border-l border-[#3e3e40] flex items-center justify-center transition"
-          title="Increase"
+        <HoldButton
+          onStep={() => onChange(clamp(value + step))}
+          className="px-2 bg-[#2a2a2d] hover:bg-[#38383c] active:bg-[#48484d] text-[#cccccc] hover:text-white border-l border-[#3e3e40] flex items-center justify-center transition"
+          title="Increase (hold to repeat)"
         >
           <Plus className="w-3 h-3" />
-        </button>
+        </HoldButton>
       </div>
     </div>
   );
@@ -90,14 +157,13 @@ export function CadSlider({
         <span className="font-mono text-[#e5e5e5]">{displayValue}</span>
       </div>
       <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => onChange(clamp(value - step))}
-          className="w-5 h-5 shrink-0 rounded-sm bg-[#2a2a2d] hover:bg-[#3a3a3e] border border-[#3e3e40] text-[#cccccc] hover:text-white flex items-center justify-center transition"
-          title="Decrease"
+        <HoldButton
+          onStep={() => onChange(clamp(value - step))}
+          className="w-5 h-5 shrink-0 rounded-sm bg-[#2a2a2d] hover:bg-[#3a3a3e] active:bg-[#48484d] border border-[#3e3e40] text-[#cccccc] hover:text-white flex items-center justify-center transition"
+          title="Decrease (hold to repeat)"
         >
           <Minus className="w-2.5 h-2.5" />
-        </button>
+        </HoldButton>
         <input
           type="range"
           min={min}
@@ -107,14 +173,13 @@ export function CadSlider({
           onChange={(e) => onChange(Number(e.target.value))}
           className="flex-1"
         />
-        <button
-          type="button"
-          onClick={() => onChange(clamp(value + step))}
-          className="w-5 h-5 shrink-0 rounded-sm bg-[#2a2a2d] hover:bg-[#3a3a3e] border border-[#3e3e40] text-[#cccccc] hover:text-white flex items-center justify-center transition"
-          title="Increase"
+        <HoldButton
+          onStep={() => onChange(clamp(value + step))}
+          className="w-5 h-5 shrink-0 rounded-sm bg-[#2a2a2d] hover:bg-[#3a3a3e] active:bg-[#48484d] border border-[#3e3e40] text-[#cccccc] hover:text-white flex items-center justify-center transition"
+          title="Increase (hold to repeat)"
         >
           <Plus className="w-2.5 h-2.5" />
-        </button>
+        </HoldButton>
       </div>
     </div>
   );

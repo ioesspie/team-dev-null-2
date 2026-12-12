@@ -34,6 +34,7 @@ pub enum StageKind {
     Main,
     Second,
     Tent,
+    Vip,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -60,6 +61,10 @@ pub struct Stage {
     #[serde(default)]
     pub corner_radius: f32,
     #[serde(default)]
+    pub corner_radii: Vec<f32>,
+    #[serde(default)]
+    pub custom_points: Vec<Vec2>,
+    #[serde(default)]
     pub shape: StageShape,
     #[serde(default = "default_stage_capacity")]
     pub capacity: u32,
@@ -85,6 +90,8 @@ fn default_true() -> bool {
 pub struct Fence {
     pub id: String,
     pub points: Vec<Vec2>,
+    #[serde(default)]
+    pub vip: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,6 +116,12 @@ pub struct Guard {
     /// Number of closest attendees in range kept in a safe, metered queue (10..=20)
     #[serde(default = "default_guard_queue_capacity")]
     pub queue_capacity: usize,
+    /// true = patrols & responds dynamically to hotspots; false = stays fixed at assigned post
+    #[serde(default = "default_true")]
+    pub mobile: bool,
+    /// Optional custom patrol waypoints (guard walks home -> wp[0] -> wp[1] -> ...)
+    #[serde(default)]
+    pub patrol_route: Vec<Vec2>,
 }
 
 fn default_guard_radius() -> f32 {
@@ -154,6 +167,7 @@ fn default_dwell_seconds() -> f32 {
 #[serde(rename_all = "snake_case")]
 pub enum GateKind {
     Entrance,
+    VipEntrance,
     Exit,
 }
 
@@ -188,6 +202,9 @@ pub struct SimConfig {
     /// 0.0 = mostly easygoing, 1.0 = mostly difficult
     #[serde(default = "default_difficult_ratio")]
     pub difficult_ratio: f32,
+    /// Fraction of attendees with VIP access (0.05..=0.15, default 0.10)
+    #[serde(default = "default_vip_ratio")]
+    pub vip_ratio: f32,
     /// Density in people/m^2 above which crush stress builds
     #[serde(default = "default_injury_density")]
     pub injury_density_threshold: f32,
@@ -196,6 +213,9 @@ pub struct SimConfig {
     pub injury_exposure_seconds: f32,
     #[serde(default = "default_speed_multiplier")]
     pub speed_multiplier: f32,
+    /// When true, attendees roam and explore the whole festival grounds instead of all rushing stages
+    #[serde(default)]
+    pub exploration_mode: bool,
 }
 
 fn default_crowd_size() -> usize {
@@ -204,6 +224,10 @@ fn default_crowd_size() -> usize {
 
 fn default_difficult_ratio() -> f32 {
     0.3
+}
+
+fn default_vip_ratio() -> f32 {
+    0.10
 }
 
 fn default_injury_density() -> f32 {
@@ -223,11 +247,20 @@ impl Default for SimConfig {
         Self {
             target_crowd_size: default_crowd_size(),
             difficult_ratio: default_difficult_ratio(),
+            vip_ratio: default_vip_ratio(),
             injury_density_threshold: default_injury_density(),
             injury_exposure_seconds: default_injury_exposure(),
             speed_multiplier: default_speed_multiplier(),
+            exploration_mode: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LandParcel {
+    pub id: String,
+    pub name: String,
+    pub points: Vec<Vec2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,9 +269,12 @@ pub struct FestivalLayout {
     pub width: f32,
     #[serde(default = "default_world_height")]
     pub height: f32,
-    /// Optional custom closed land parcel polygon; if >= 3 points, defines the walkable site perimeter.
+    /// Legacy single land parcel polygon (kept for backwards compatibility).
     #[serde(default)]
     pub site_boundary: Vec<Vec2>,
+    /// Multiple independent buildable land parcels.
+    #[serde(default)]
+    pub lands: Vec<LandParcel>,
     #[serde(default)]
     pub stages: Vec<Stage>,
     #[serde(default)]
@@ -285,6 +321,11 @@ impl FestivalLayout {
 
         for p in &self.site_boundary {
             include(p.x, p.y);
+        }
+        for land in &self.lands {
+            for p in &land.points {
+                include(p.x, p.y);
+            }
         }
         for s in &self.stages {
             include(s.x, s.y);
@@ -337,6 +378,16 @@ impl FestivalLayout {
                 Vec2::new(120.0, 80.0),
                 Vec2::new(0.0, 80.0),
             ],
+            lands: vec![LandParcel {
+                id: "land-1".into(),
+                name: "Main Grounds".into(),
+                points: vec![
+                    Vec2::new(0.0, 0.0),
+                    Vec2::new(120.0, 0.0),
+                    Vec2::new(120.0, 80.0),
+                    Vec2::new(0.0, 80.0),
+                ],
+            }],
             stages: vec![Stage {
                 id: "stage-main".into(),
                 name: "Main Stage".into(),
@@ -347,6 +398,8 @@ impl FestivalLayout {
                 height: 28.0,
                 rotation: 0.0,
                 corner_radius: 0.0,
+                corner_radii: vec![],
+                custom_points: vec![],
                 shape: StageShape::Rect,
                 capacity: 1500,
                 popularity: 1.0,
@@ -360,6 +413,7 @@ impl FestivalLayout {
                         Vec2::new(56.0, 37.0),
                         Vec2::new(66.0, 37.0),
                     ],
+                    vip: false,
                 },
                 Fence {
                     id: "fence-bottom".into(),
@@ -368,6 +422,7 @@ impl FestivalLayout {
                         Vec2::new(56.0, 43.0),
                         Vec2::new(66.0, 43.0),
                     ],
+                    vip: false,
                 },
             ],
             guards: vec![],
@@ -437,7 +492,9 @@ pub struct TelemetrySnapshot {
     pub world_height: f32,
     pub running: bool,
     pub evacuating: bool,
+    pub exploration_mode: bool,
     pub total_agents: usize,
+    pub vip_count: usize,
     pub queued_count: usize,
     pub injured_count: usize,
     pub at_risk_count: usize,

@@ -4,7 +4,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::model::{
-    EntityCount, FestivalLayout, GateKind, GuardMode, TelemetrySnapshot, Vec2,
+    EntityCount, FestivalLayout, GateKind, GuardMode, StageKind, TelemetrySnapshot, Vec2,
 };
 use crate::sim::flow_field::{goal_cells_around_stage, goal_cells_disk, FlowField};
 use crate::sim::grid::NavGrid;
@@ -15,11 +15,12 @@ const AGENT_RADIUS: f32 = 0.32;
 const NAV_CELL_SIZE: f32 = 1.0;
 const DENSITY_CELL_SIZE: f32 = 2.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AgentGoal {
     GateQueue(usize),
     Stage(usize),
     AdSpot(usize),
+    Explore(Vec2),
     Exit,
 }
 
@@ -49,6 +50,7 @@ pub struct Agent {
     pub dwell_timer: f32,
     pub ad_cooldown: f32,
     pub queue_slot: u32,
+    pub is_vip: bool,
     pub exited: bool,
 }
 
@@ -65,12 +67,19 @@ impl Agent {
 pub struct SimEngine {
     pub layout: FestivalLayout,
     pub nav_grid: NavGrid,
+    pub vip_nav_grid: NavGrid,
     pub stage_fields: Vec<FlowField>,
+    pub vip_stage_fields: Vec<FlowField>,
     pub ad_fields: Vec<FlowField>,
     pub exit_field: Option<FlowField>,
+    pub walkable_cells: Vec<Vec2>,
     pub spatial_hash: SpatialHash,
     pub density: DensityTracker,
     pub agents: Vec<Agent>,
+    /// Live dynamic positions of guards (patrolling & moving toward nearby bottlenecks)
+    pub guard_positions: Vec<Vec2>,
+    guard_route_indices: Vec<usize>,
+    guard_route_forward: Vec<bool>,
 
     pub tick: u64,
     pub sim_time_sec: f32,
@@ -98,12 +107,13 @@ impl SimEngine {
 
     pub fn with_seed(layout: FestivalLayout, seed: u64) -> Self {
         let nav_grid = NavGrid::from_layout(&layout, NAV_CELL_SIZE);
+        let vip_nav_grid = NavGrid::from_layout_with_vip(&layout, NAV_CELL_SIZE, true);
         let spatial_hash = SpatialHash::new(
             nav_grid.origin_x,
             nav_grid.origin_y,
             nav_grid.world_w,
             nav_grid.world_h,
-            2.0,
+            2.6,
         );
         let density = DensityTracker::new(
             nav_grid.origin_x,
@@ -114,16 +124,25 @@ impl SimEngine {
         );
         let spawn_accumulators = vec![0.0; layout.gates.len()];
         let gate_service_accumulators = vec![0.0; layout.gates.len()];
+        let guard_positions: Vec<Vec2> = layout.guards.iter().map(|g| Vec2::new(g.x, g.y)).collect();
+        let guard_route_indices = vec![1usize; layout.guards.len()];
+        let guard_route_forward = vec![true; layout.guards.len()];
 
         let mut engine = Self {
             layout,
             nav_grid,
+            vip_nav_grid,
             stage_fields: Vec::new(),
+            vip_stage_fields: Vec::new(),
             ad_fields: Vec::new(),
             exit_field: None,
+            walkable_cells: Vec::new(),
             spatial_hash,
             density,
             agents: Vec::new(),
+            guard_positions,
+            guard_route_indices,
+            guard_route_forward,
             tick: 0,
             sim_time_sec: 0.0,
             running: false,
@@ -163,6 +182,9 @@ impl SimEngine {
         self.ad_spot_visits_difficult = 0;
         self.spawn_accumulators = vec![0.0; self.layout.gates.len()];
         self.gate_service_accumulators = vec![0.0; self.layout.gates.len()];
+        self.guard_positions = self.layout.guards.iter().map(|g| Vec2::new(g.x, g.y)).collect();
+        self.guard_route_indices = vec![1usize; self.layout.guards.len()];
+        self.guard_route_forward = vec![true; self.layout.guards.len()];
         self.next_queue_ticket = 1;
         self.rebuild_navigation();
         self.spatial_hash = SpatialHash::new(
@@ -170,7 +192,7 @@ impl SimEngine {
             self.nav_grid.origin_y,
             self.nav_grid.world_w,
             self.nav_grid.world_h,
-            2.0,
+            2.6,
         );
         self.density = DensityTracker::new(
             self.nav_grid.origin_x,
@@ -183,15 +205,26 @@ impl SimEngine {
 
     pub fn rebuild_navigation(&mut self) {
         self.nav_grid = NavGrid::from_layout(&self.layout, NAV_CELL_SIZE);
+        self.vip_nav_grid = NavGrid::from_layout_with_vip(&self.layout, NAV_CELL_SIZE, true);
 
-        // Stage audience flow fields
+        // Stage audience flow fields (GA grid blocks VIP fences; VIP grid passes through VIP fences)
         self.stage_fields = self
             .layout
             .stages
             .iter()
             .map(|s| {
-                let goals = goal_cells_around_stage(&self.nav_grid, s.x, s.y, s.width, s.height, 4.5);
+                let goals = goal_cells_around_stage(&self.nav_grid, s.x, s.y, s.width, s.height, 6.5);
                 FlowField::build(&self.nav_grid, &goals)
+            })
+            .collect();
+
+        self.vip_stage_fields = self
+            .layout
+            .stages
+            .iter()
+            .map(|s| {
+                let goals = goal_cells_around_stage(&self.vip_nav_grid, s.x, s.y, s.width, s.height, 6.5);
+                FlowField::build(&self.vip_nav_grid, &goals)
             })
             .collect();
 
@@ -223,6 +256,18 @@ impl SimEngine {
         } else {
             Some(FlowField::build(&self.nav_grid, &exit_goals))
         };
+
+        // Cache walkable cell centers for fast O(1) Exploration Mode wandering targets
+        self.walkable_cells.clear();
+        for r in 0..self.nav_grid.rows {
+            for c in 0..self.nav_grid.cols {
+                if !self.nav_grid.is_blocked(c, r) {
+                    let wx = self.nav_grid.origin_x + (c as f32 + 0.5) * self.nav_grid.cell_size;
+                    let wy = self.nav_grid.origin_y + (r as f32 + 0.5) * self.nav_grid.cell_size;
+                    self.walkable_cells.push(Vec2::new(wx, wy));
+                }
+            }
+        }
     }
 
     /// Update an advertised spot live without resetting the crowd.
@@ -280,7 +325,8 @@ impl SimEngine {
         } else {
             for i in 0..self.agents.len() {
                 if self.agents[i].state != AgentState::Injured {
-                    let goal = self.pick_stage_goal();
+                    let is_vip = self.agents[i].is_vip;
+                    let goal = self.pick_next_goal(is_vip);
                     self.agents[i].goal = goal;
                     self.agents[i].state = AgentState::Walking;
                 }
@@ -288,19 +334,79 @@ impl SimEngine {
         }
     }
 
-    fn pick_stage_goal(&mut self) -> AgentGoal {
+    pub fn set_exploration_mode(&mut self, enabled: bool) {
+        self.layout.config.exploration_mode = enabled;
+        if self.evacuating {
+            return;
+        }
+        for i in 0..self.agents.len() {
+            if self.agents[i].exited || self.agents[i].state == AgentState::Injured {
+                continue;
+            }
+            if matches!(self.agents[i].goal, AgentGoal::GateQueue(_)) {
+                continue;
+            }
+            if enabled {
+                if self.rng.gen::<f32>() < 0.82 {
+                    let target = self.pick_explore_target();
+                    self.agents[i].goal = AgentGoal::Explore(target);
+                    self.agents[i].dwell_timer = 0.0;
+                    self.agents[i].state = AgentState::Walking;
+                }
+            } else if matches!(self.agents[i].goal, AgentGoal::Explore(_)) {
+                let is_vip = self.agents[i].is_vip;
+                let goal = self.pick_stage_goal(is_vip);
+                self.agents[i].goal = goal;
+                self.agents[i].dwell_timer = 0.0;
+                self.agents[i].state = AgentState::Walking;
+            }
+        }
+    }
+
+    fn pick_explore_target(&mut self) -> Vec2 {
+        if !self.walkable_cells.is_empty() {
+            let idx = self.rng.gen_range(0..self.walkable_cells.len());
+            return self.walkable_cells[idx];
+        }
+        Vec2::new(
+            self.nav_grid.origin_x + self.nav_grid.world_w * 0.5,
+            self.nav_grid.origin_y + self.nav_grid.world_h * 0.5,
+        )
+    }
+
+    fn pick_next_goal(&mut self, is_vip: bool) -> AgentGoal {
+        if self.layout.config.exploration_mode && self.rng.gen::<f32>() < 0.78 {
+            return AgentGoal::Explore(self.pick_explore_target());
+        }
+        self.pick_stage_goal(is_vip)
+    }
+
+    fn pick_stage_goal(&mut self, is_vip: bool) -> AgentGoal {
         let mut total_weight = 0.0f32;
         let mut candidates = Vec::new();
         for (i, s) in self.layout.stages.iter().enumerate() {
-            if s.active {
-                let w = s.popularity.max(0.1);
-                total_weight += w;
-                candidates.push((i, total_weight));
+            if !s.active {
+                continue;
             }
+            // General admission attendees cannot target VIP-only stages
+            if s.kind == StageKind::Vip && !is_vip {
+                continue;
+            }
+            // VIP attendees strongly prefer VIP stages when present
+            let vip_boost = if is_vip && s.kind == StageKind::Vip { 3.5 } else { 1.0 };
+            let w = s.popularity.max(0.1) * vip_boost;
+            total_weight += w;
+            candidates.push((i, total_weight));
         }
         if candidates.is_empty() {
-            if !self.layout.stages.is_empty() {
-                return AgentGoal::Stage(0);
+            if let Some((idx, _)) = self
+                .layout
+                .stages
+                .iter()
+                .enumerate()
+                .find(|(_, s)| is_vip || s.kind != StageKind::Vip)
+            {
+                return AgentGoal::Stage(idx);
             }
             return AgentGoal::Exit;
         }
@@ -398,10 +504,20 @@ impl SimEngine {
                 break;
             }
             let gate = self.layout.gates[gi].clone();
-            if gate.kind != GateKind::Entrance {
+            let is_vip_gate = gate.kind == GateKind::VipEntrance;
+            if gate.kind != GateKind::Entrance && !is_vip_gate {
                 continue;
             }
-            self.spawn_accumulators[gi] += gate.spawn_rate.max(1.0) * curve * dt;
+            if is_vip_gate && gate.spawn_rate <= 0.1 {
+                // Internal VIP checkpoint (does not spawn new people, just controls access)
+                continue;
+            }
+            let rate = if is_vip_gate {
+                gate.spawn_rate * self.layout.config.vip_ratio.clamp(0.05, 0.15) * 3.0
+            } else {
+                gate.spawn_rate.max(1.0)
+            };
+            self.spawn_accumulators[gi] += rate * curve * dt;
             let to_spawn = self.spawn_accumulators[gi].floor() as usize;
             if to_spawn == 0 {
                 continue;
@@ -427,8 +543,8 @@ impl SimEngine {
                 // Queue extends outward (behind the gate, away from world center)
                 let center_x = self.nav_grid.origin_x + self.nav_grid.world_w * 0.5;
                 let dir_x = if gate.x < center_x { -1.0 } else { 1.0 };
-                let lane_offset = (lane as f32 - (lanes as f32 - 1.0) * 0.5) * 1.15;
-                let jitter = self.rng.gen_range(-0.25..=0.25);
+                let lane_offset = (lane as f32 - (lanes as f32 - 1.0) * 0.5) * 1.65;
+                let jitter = self.rng.gen_range(-0.35..=0.35);
 
                 let min_x = self.nav_grid.origin_x + 1.2;
                 let max_x = self.nav_grid.origin_x + self.nav_grid.world_w - 1.2;
@@ -436,7 +552,7 @@ impl SimEngine {
                 let max_y = self.nav_grid.origin_y + self.nav_grid.world_h - 1.2;
 
                 let mut pos = Vec2::new(
-                    (gate.x + dir_x * (1.2 + row as f32 * 0.95) + jitter).clamp(min_x, max_x),
+                    (gate.x + dir_x * (1.4 + row as f32 * 1.45) + jitter).clamp(min_x, max_x),
                     (gate.y + lane_offset + jitter).clamp(min_y, max_y),
                 );
                 self.nav_grid.resolve_obstacles(&mut pos, AGENT_RADIUS);
@@ -451,6 +567,12 @@ impl SimEngine {
 
                 let ticket = self.next_queue_ticket;
                 self.next_queue_ticket = self.next_queue_ticket.wrapping_add(1);
+                let vip_prob = self.layout.config.vip_ratio.clamp(0.05, 0.15);
+                let is_vip = if is_vip_gate {
+                    true
+                } else {
+                    self.rng.gen::<f32>() < vip_prob
+                };
 
                 self.agents.push(Agent {
                     pos,
@@ -466,6 +588,7 @@ impl SimEngine {
                     dwell_timer: 0.0,
                     ad_cooldown: 0.0,
                     queue_slot: ticket,
+                    is_vip,
                     exited: false,
                 });
             }
@@ -483,7 +606,7 @@ impl SimEngine {
         let mut admitted_indices: Vec<usize> = Vec::new();
         for gi in 0..gate_count {
             let gate = &self.layout.gates[gi];
-            if gate.kind != GateKind::Entrance {
+            if gate.kind != GateKind::Entrance && gate.kind != GateKind::VipEntrance {
                 continue;
             }
             // Ticket/security throughput scales with gate width (~2.2 ppl/sec per meter of gate)
@@ -522,7 +645,8 @@ impl SimEngine {
         }
 
         for idx in admitted_indices {
-            let goal = self.pick_stage_goal();
+            let is_vip = self.agents[idx].is_vip;
+            let goal = self.pick_next_goal(is_vip);
             self.agents[idx].goal = goal;
             self.agents[idx].state = AgentState::Walking;
         }
@@ -569,10 +693,130 @@ impl SimEngine {
             }
         }
 
-        // Guard Safe-Queue Assignment: each guard keeps the closest 10..=20 attendees in range
+        // Dynamic Guard Patrol & Hotspot Response:
+        // Guards move smoothly toward the densest / highest-stress crowd pocket within 2.2x radius
+        // of their assigned post, or return to patrol around their home post when calm.
+        if self.guard_positions.len() != self.layout.guards.len() {
+            self.guard_positions = self.layout.guards.iter().map(|g| Vec2::new(g.x, g.y)).collect();
+            self.guard_route_indices = vec![1usize; self.layout.guards.len()];
+            self.guard_route_forward = vec![true; self.layout.guards.len()];
+        }
+        for (gi, g) in self.layout.guards.iter().enumerate() {
+            // Static guards stay locked at their assigned post
+            if !g.mobile {
+                self.guard_positions[gi] = Vec2::new(g.x, g.y);
+                continue;
+            }
+
+            let mut gpos = self.guard_positions[gi];
+
+            // Custom Patrol Route: follow [home, ...patrol_route] smoothly (loop if closed, ping-pong if open)
+            if !g.patrol_route.is_empty() {
+                let home = Vec2::new(g.x, g.y);
+                let mut waypoints = Vec::with_capacity(g.patrol_route.len() + 1);
+                waypoints.push(home);
+                waypoints.extend_from_slice(&g.patrol_route);
+
+                let last_wp = waypoints[waypoints.len() - 1];
+                let is_loop = waypoints.len() >= 3
+                    && ((last_wp.x - home.x).hypot(last_wp.y - home.y) <= 1.5);
+                let effective_len = if is_loop {
+                    waypoints.len() - 1
+                } else {
+                    waypoints.len()
+                };
+
+                let mut wp_idx = self.guard_route_indices[gi].min(effective_len - 1);
+                let mut forward = self.guard_route_forward[gi];
+                let target = waypoints[wp_idx];
+
+                let to_x = target.x - gpos.x;
+                let to_y = target.y - gpos.y;
+                let dist = (to_x * to_x + to_y * to_y).sqrt();
+                let guard_speed = 2.6;
+                if dist <= 0.45 {
+                    if is_loop {
+                        wp_idx = (wp_idx + 1) % effective_len;
+                    } else if forward {
+                        if wp_idx + 1 < effective_len {
+                            wp_idx += 1;
+                        } else {
+                            forward = false;
+                            wp_idx = effective_len.saturating_sub(2);
+                        }
+                    } else if wp_idx > 0 {
+                        wp_idx -= 1;
+                    } else {
+                        forward = true;
+                        wp_idx = 1.min(effective_len - 1);
+                    }
+                    self.guard_route_indices[gi] = wp_idx;
+                    self.guard_route_forward[gi] = forward;
+                } else {
+                    let step = (guard_speed * dt).min(dist);
+                    gpos.x += (to_x / dist) * step;
+                    gpos.y += (to_y / dist) * step;
+                    self.nav_grid.resolve_obstacles(&mut gpos, AGENT_RADIUS * 1.2);
+                }
+                self.guard_positions[gi] = gpos;
+                continue;
+            }
+            let patrol_r = (g.radius * 2.2).max(16.0);
+            let patrol_r_sq = patrol_r * patrol_r;
+
+            let mut best_score = 0.0f32;
+            let mut target = Vec2::new(g.x, g.y);
+
+            // Scan density cells within patrol range for congestion hotspots
+            for r in 0..self.density.rows {
+                let wy = self.density.origin_y + (r as f32 + 0.5) * self.density.cell_size;
+                let dy = wy - g.y;
+                if dy * dy > patrol_r_sq {
+                    continue;
+                }
+                for c in 0..self.density.cols {
+                    let d = self.density.densities[r * self.density.cols + c];
+                    if d < 1.5 {
+                        continue;
+                    }
+                    let wx = self.density.origin_x + (c as f32 + 0.5) * self.density.cell_size;
+                    let dx = wx - g.x;
+                    let dist_sq = dx * dx + dy * dy;
+                    if dist_sq <= patrol_r_sq {
+                        let score = d / (1.0 + dist_sq.sqrt() * 0.08);
+                        if score > best_score {
+                            best_score = score;
+                            target = Vec2::new(wx, wy);
+                        }
+                    }
+                }
+            }
+
+            // Gentle patrol figure-eight around home post when no hotspot is nearby
+            if best_score < 0.01 {
+                let phase = self.sim_time_sec * 0.65 + gi as f32 * 1.7;
+                let orbit = (g.radius * 0.35).min(3.5);
+                target = Vec2::new(g.x + phase.cos() * orbit, g.y + (phase * 0.5).sin() * orbit);
+            }
+
+            let to_x = target.x - gpos.x;
+            let to_y = target.y - gpos.y;
+            let dist = (to_x * to_x + to_y * to_y).sqrt();
+            if dist > 0.25 {
+                let guard_speed = 2.4;
+                let step = (guard_speed * dt).min(dist);
+                gpos.x += (to_x / dist) * step;
+                gpos.y += (to_y / dist) * step;
+                self.nav_grid.resolve_obstacles(&mut gpos, AGENT_RADIUS * 1.2);
+            }
+            self.guard_positions[gi] = gpos;
+        }
+
+        // Guard Safe-Queue Assignment: each dynamic guard keeps the closest 10..=20 attendees in range
         // in an orderly, safe metered queue (protected from crush stress & injuries).
         let mut guard_safe_queued: Vec<bool> = vec![false; self.agents.len()];
-        for g in &self.layout.guards {
+        for (gi, g) in self.layout.guards.iter().enumerate() {
+            let gpos = self.guard_positions[gi];
             let r_sq = g.radius * g.radius;
             let cap = g.queue_capacity.clamp(10, 20);
             let mut in_range: Vec<(f32, usize)> = Vec::new();
@@ -580,8 +824,8 @@ impl SimEngine {
                 if a.exited || a.state == AgentState::Injured {
                     continue;
                 }
-                let dx = a.pos.x - g.x;
-                let dy = a.pos.y - g.y;
+                let dx = a.pos.x - gpos.x;
+                let dy = a.pos.y - gpos.y;
                 let d_sq = dx * dx + dy * dy;
                 if d_sq <= r_sq {
                     in_range.push((d_sq, idx));
@@ -609,8 +853,14 @@ impl SimEngine {
         let mut contact_pressures = vec![0.0f32; n];
         let mut speed_caps = vec![f32::INFINITY; n];
 
+        let is_exploring_mode = self.layout.config.exploration_mode;
+        let crush_sep = AGENT_RADIUS * 2.05;
         let min_sep = AGENT_RADIUS * 2.05;
-        let personal_space = AGENT_RADIUS * 3.2;
+        let personal_space = if is_exploring_mode {
+            AGENT_RADIUS * 8.1
+        } else {
+            AGENT_RADIUS * 6.0
+        };
         let personal_space_sq = personal_space * personal_space;
 
         // 2. Pairwise social-force repulsion + contact pressure
@@ -621,9 +871,12 @@ impl SimEngine {
             }
             let ax = a.pos.x;
             let ay = a.pos.y;
-            let mut fx = 0.0f32;
-            let mut fy = 0.0f32;
+            let mut hard_fx = 0.0f32;
+            let mut hard_fy = 0.0f32;
+            let mut soft_fx = 0.0f32;
+            let mut soft_fy = 0.0f32;
             let mut pressure = 0.0f32;
+            let mut nearby_count = 0usize;
 
             self.spatial_hash.for_each_neighbor(ax, ay, |j| {
                 if i == j {
@@ -639,29 +892,77 @@ impl SimEngine {
                 if dist_sq >= personal_space_sq {
                     return;
                 }
+                nearby_count += 1;
                 let dist = dist_sq.sqrt();
                 let (nx, ny) = if dist > 1e-4 {
                     (dx / dist, dy / dist)
                 } else {
-                    (1.0, 0.0)
+                    // Deterministic opposite-direction separation so stacked agents always split apart
+                    let angle = ((i.wrapping_mul(2654435761) ^ j.wrapping_mul(2246822519)) % 360)
+                        as f32
+                        * std::f32::consts::PI
+                        / 180.0;
+                    let sign = if i < j { 1.0 } else { -1.0 };
+                    (angle.cos() * sign, angle.sin() * sign)
                 };
 
                 if dist < min_sep {
-                    // Physical body contact push — difficult neighbors push harder!
+                    // Firm separation push — difficult neighbors push harder!
                     let overlap = min_sep - dist;
-                    let push = overlap * 18.0 * b.push_aggression;
-                    fx += nx * push;
-                    fy += ny * push;
-                    pressure += overlap * b.push_aggression;
+                    let push = overlap * 16.0 * b.push_aggression;
+                    hard_fx += nx * push;
+                    hard_fy += ny * push;
+                    if dist < crush_sep {
+                        pressure += (crush_sep - dist) * b.push_aggression;
+                    }
                 } else {
-                    // Soft personal space avoidance — easygoing agents keep more personal space
+                    // Broad personal space avoidance — people stay comfortably separated in open space
                     let comfort = 1.0 - (dist - min_sep) / (personal_space - min_sep);
-                    let yield_factor = 1.35 - a.personality * 0.7;
-                    let rep = comfort * 2.4 * yield_factor;
-                    fx += nx * rep;
-                    fy += ny * rep;
+                    let yield_factor = 1.5 - a.personality * 1.25;
+                    let mode_boost = if is_exploring_mode { 1.45 } else { 1.0 };
+                    let rep = comfort * 3.6 * yield_factor * mode_boost;
+                    soft_fx += nx * rep;
+                    soft_fy += ny * rep;
                 }
             });
+
+            // Overcrowding boost: when too many people cluster in the same spot, boost soft personal-space spread
+            if nearby_count >= 5 && !matches!(a.goal, AgentGoal::GateQueue(_)) {
+                let excess = (nearby_count - 4) as f32;
+                let patience = (1.0 - a.personality * 1.35).max(0.0);
+                let crowd_scale = 1.0 + (excess * 0.25 * patience).min(1.6);
+                soft_fx *= crowd_scale;
+                soft_fy *= crowd_scale;
+            }
+
+            let mut fx = hard_fx + soft_fx;
+            let mut fy = hard_fy + soft_fy;
+
+            // Density-gradient dispersal: steer away from packed pockets toward emptier neighboring space
+            let here_d = self.density.density_at(ax, ay);
+            let disperse_thresh = if is_exploring_mode { 1.15 } else { 2.2 };
+            if here_d > disperse_thresh
+                && a.state != AgentState::Injured
+                && !self.evacuating
+                && !matches!(a.goal, AgentGoal::GateQueue(_))
+            {
+                let step = DENSITY_CELL_SIZE;
+                let gx = self.density.density_at(ax - step, ay) - self.density.density_at(ax + step, ay);
+                let gy = self.density.density_at(ax, ay - step) - self.density.density_at(ax, ay + step);
+                let g_len = (gx * gx + gy * gy).sqrt();
+                if g_len > 0.05 {
+                    let patience = if is_exploring_mode {
+                        (1.25 - a.personality * 0.65).max(0.5)
+                    } else {
+                        (1.0 - a.personality * 1.4).max(0.0)
+                    };
+                    let mult = if is_exploring_mode { 2.0 } else { 1.6 };
+                    let cap = if is_exploring_mode { 4.2 } else { 3.5 };
+                    let spread_strength = ((here_d - disperse_thresh) * mult).min(cap) * patience;
+                    fx += (gx / g_len) * spread_strength;
+                    fy += (gy / g_len) * spread_strength;
+                }
+            }
 
             forces[i] = Vec2::new(fx, fy);
             contact_pressures[i] = pressure;
@@ -692,8 +993,11 @@ impl SimEngine {
 
             let local_density = self.density.density_at(a.pos.x, a.pos.y);
 
-            // Check Advertised Spot diversion when walking toward a stage
-            if !self.evacuating && matches!(a.goal, AgentGoal::Stage(_)) && a.ad_cooldown <= 0.0 {
+            // Check Advertised Spot diversion when walking toward a stage or exploring
+            if !self.evacuating
+                && matches!(a.goal, AgentGoal::Stage(_) | AgentGoal::Explore(_))
+                && a.ad_cooldown <= 0.0
+            {
                 let congestion_boost = if local_density > 2.5 { 1.45 } else { 1.0 };
                 for (ad_idx, ad) in self.layout.ad_spots.iter().enumerate() {
                     if !ad.active || ad.pull_strength <= 0.01 {
@@ -726,8 +1030,8 @@ impl SimEngine {
                         let center_x = self.nav_grid.origin_x + self.nav_grid.world_w * 0.5;
                         let dir_x = if gate.x < center_x { -1.0 } else { 1.0 };
                         // Difficult attendees creep closer & try to squeeze ahead in line
-                        let spacing = 0.95 - a.personality * 0.25;
-                        let lane_offset = (lane as f32 - (lanes as f32 - 1.0) * 0.5) * 1.15;
+                        let spacing = 1.45 - a.personality * 0.30;
+                        let lane_offset = (lane as f32 - (lanes as f32 - 1.0) * 0.5) * 1.65;
                         let min_x = self.nav_grid.origin_x + 1.2;
                         let max_x = self.nav_grid.origin_x + self.nav_grid.world_w - 1.2;
                         let min_y = self.nav_grid.origin_y + 1.2;
@@ -748,10 +1052,20 @@ impl SimEngine {
                     }
                 }
                 AgentGoal::Stage(idx) => {
-                    if let Some(ff) = self.stage_fields.get(idx) {
+                    let fields = if a.is_vip {
+                        &self.vip_stage_fields
+                    } else {
+                        &self.stage_fields
+                    };
+                    if let Some(ff) = fields.get(idx) {
                         let dist = ff.sample_dist(a.pos.x, a.pos.y);
-                        if dist < 2.2 {
+                        let settle_dist = 5.2 - a.personality * 2.8;
+                        if dist < settle_dist {
                             Vec2::new(0.0, 0.0)
+                        } else if dist < 8.5 && local_density > 2.5 && a.is_easygoing() {
+                            // Ease off inward push near an already-crowded stage so easygoing people fan out around the edges
+                            let dir = ff.sample_dir(a.pos.x, a.pos.y);
+                            Vec2::new(dir.x * 0.4, dir.y * 0.4)
                         } else {
                             ff.sample_dir(a.pos.x, a.pos.y)
                         }
@@ -771,7 +1085,7 @@ impl SimEngine {
                             let lane = rank % booths;
                             let row = rank / booths;
                             let angle = -1.2 + (lane as f32 / (booths - 1) as f32) * 2.4;
-                            let q_dist = 2.4 + row as f32 * (0.95 - a.personality * 0.2);
+                            let q_dist = 3.0 + row as f32 * (1.45 - a.personality * 0.25);
                             let slot_x = (ad.x + angle.cos() * q_dist)
                                 .clamp(self.nav_grid.origin_x + 1.5, self.nav_grid.origin_x + self.nav_grid.world_w - 1.5);
                             let slot_y = (ad.y + angle.sin() * q_dist)
@@ -809,6 +1123,36 @@ impl SimEngine {
                         Vec2::new(0.0, 0.0)
                     }
                 }
+                AgentGoal::Explore(target) => {
+                    let dx = target.x - a.pos.x;
+                    let dy = target.y - a.pos.y;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist < 2.2 {
+                        // Pause briefly to look around, then pick a new exploration spot
+                        if a.dwell_timer <= 0.0 {
+                            a.dwell_timer = self.rng.gen_range(2.0..=5.5);
+                        } else {
+                            a.dwell_timer -= dt;
+                            if a.dwell_timer <= 0.0 {
+                                new_stage_goals.push(i);
+                            }
+                        }
+                        Vec2::new(0.0, 0.0)
+                    } else {
+                        // Occasionally pick a fresh target if blocked by a fence/wall
+                        if a.vel.length() < 0.18 {
+                            a.dwell_timer += dt;
+                            if a.dwell_timer > 1.6 {
+                                a.dwell_timer = 0.0;
+                                new_stage_goals.push(i);
+                            }
+                        } else {
+                            a.dwell_timer = 0.0;
+                        }
+                        speed_caps[i] = speed_caps[i].min(1.35 + a.personality * 0.45);
+                        Vec2::new(dx / dist, dy / dist)
+                    }
+                }
                 AgentGoal::Exit => {
                     if let Some(ff) = &self.exit_field {
                         let dist = ff.sample_dist(a.pos.x, a.pos.y);
@@ -833,9 +1177,10 @@ impl SimEngine {
                 forces[i].y *= 0.45;
             }
 
-            for g in &self.layout.guards {
-                let dx = a.pos.x - g.x;
-                let dy = a.pos.y - g.y;
+            for (gi, g) in self.layout.guards.iter().enumerate() {
+                let gpos = self.guard_positions[gi];
+                let dx = a.pos.x - gpos.x;
+                let dy = a.pos.y - gpos.y;
                 let dist_sq = dx * dx + dy * dy;
                 if dist_sq <= g.radius * g.radius {
                     let falloff = 1.0 - (dist_sq.sqrt() / g.radius.max(0.1)) * 0.4;
@@ -878,7 +1223,11 @@ impl SimEngine {
             a.pos.x += a.vel.x * dt;
             a.pos.y += a.vel.y * dt;
 
-            let wall_pressure = self.nav_grid.resolve_obstacles(&mut a.pos, AGENT_RADIUS);
+            let wall_pressure = if a.is_vip {
+                self.vip_nav_grid.resolve_obstacles(&mut a.pos, AGENT_RADIUS)
+            } else {
+                self.nav_grid.resolve_obstacles(&mut a.pos, AGENT_RADIUS)
+            };
 
             // Crush stress & injury detection (attendees in a guard's safe 10-20 queue are protected!)
             let total_contact = contact_pressures[i] + wall_pressure * 1.5;
@@ -934,10 +1283,12 @@ impl SimEngine {
             }
         }
 
-        // Reassign agents that finished dwelling at an ad spot
+        // Reassign agents that finished dwelling at an ad spot or exploration waypoint
         for idx in new_stage_goals {
-            let goal = self.pick_stage_goal();
+            let is_vip = self.agents[idx].is_vip;
+            let goal = self.pick_next_goal(is_vip);
             self.agents[idx].goal = goal;
+            self.agents[idx].dwell_timer = 0.0;
             if self.agents[idx].state != AgentState::Injured {
                 self.agents[idx].state = AgentState::Walking;
             }
@@ -986,11 +1337,20 @@ impl SimEngine {
         for a in &self.agents {
             buf.extend_from_slice(&a.pos.x.to_le_bytes());
             buf.extend_from_slice(&a.pos.y.to_le_bytes());
-            buf.push(a.state as u8);
+            let state_byte = (a.state as u8) | if a.is_vip { 0x80 } else { 0 };
+            buf.push(state_byte);
             buf.push((a.personality * 255.0).round().clamp(0.0, 255.0) as u8);
         }
 
         self.density.encode_heatmap_bytes(&mut buf);
+
+        // Trailing dynamic guard positions: guard_count(u16) + [x(f32), y(f32)] * guard_count
+        let guard_count = self.guard_positions.len() as u16;
+        buf.extend_from_slice(&guard_count.to_le_bytes());
+        for gp in &self.guard_positions {
+            buf.extend_from_slice(&gp.x.to_le_bytes());
+            buf.extend_from_slice(&gp.y.to_le_bytes());
+        }
         buf
     }
 
@@ -1006,7 +1366,7 @@ impl SimEngine {
                     *ad_map.entry(i).or_insert(0) += 1;
                     currently_at_ad += 1;
                 }
-                AgentGoal::GateQueue(_) | AgentGoal::Exit => {}
+                AgentGoal::GateQueue(_) | AgentGoal::Explore(_) | AgentGoal::Exit => {}
             }
         }
 
@@ -1062,7 +1422,9 @@ impl SimEngine {
             world_height: self.nav_grid.world_h,
             running: self.running,
             evacuating: self.evacuating,
+            exploration_mode: self.layout.config.exploration_mode,
             total_agents: self.agents.len(),
+            vip_count: self.agents.iter().filter(|a| a.is_vip).count(),
             queued_count: self.queued_count,
             injured_count: self.injured_count,
             at_risk_count: self.at_risk_count,

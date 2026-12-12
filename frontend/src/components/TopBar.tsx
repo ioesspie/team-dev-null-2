@@ -1,7 +1,9 @@
 import { useRef } from 'react';
 import {
   AlertTriangle,
+  Compass,
   Download,
+  Flame,
   HelpCircle,
   Maximize2,
   Pause,
@@ -39,6 +41,8 @@ export function TopBar() {
     loadPreset,
     loadLayout,
     updateConfig,
+    showHeatmap,
+    setShowHeatmap,
     showSettings,
     setShowSettings,
     setShowShortcuts,
@@ -47,6 +51,7 @@ export function TopBar() {
 
   const isRunning = telemetry?.running ?? false;
   const isEvacuating = telemetry?.evacuating ?? false;
+  const isExploring = telemetry?.exploration_mode ?? Boolean(layout.config.exploration_mode);
 
   const switchToSimulate = () => {
     setMode('simulate');
@@ -110,7 +115,7 @@ export function TopBar() {
   };
 
   return (
-    <header className="h-10 shrink-0 border-b border-[#333333] bg-[#252526] px-2.5 flex items-center justify-between gap-2 select-none">
+    <header className="h-11 shrink-0 border-b border-[#2e2e32] bg-[#1f1f22] px-3 flex items-center justify-between gap-2 select-none">
       {/* Left: Logo (Home) + Editable Project Name + Mode Switch */}
       <div className="flex items-center gap-2">
         <button
@@ -149,12 +154,12 @@ export function TopBar() {
           {saveStatus === 'saving' ? 'Saving…' : 'Saved'}
         </span>
 
-        <div className="flex rounded-sm bg-[#1e1e1e] p-0.5 border border-[#3a3a3d]">
+        <div className="flex rounded-md bg-[#161618] p-0.5 border border-[#34343a]">
           <button
             onClick={switchToEdit}
             title="Blueprint CAD Mode (Tab)"
-            className={`px-2.5 py-0.5 rounded-sm text-[11px] font-medium flex items-center gap-1 transition ${
-              mode === 'edit' ? 'bg-[#e5e5e5] text-[#1e1e1e]' : 'text-[#9e9e9e] hover:text-white'
+            className={`px-3 py-1 rounded text-[11px] font-medium flex items-center gap-1.5 transition ${
+              mode === 'edit' ? 'bg-[#e5e5e7] text-[#141416] shadow-sm' : 'text-[#9a9aa0] hover:text-white'
             }`}
           >
             <PencilRuler className="w-3 h-3" />
@@ -163,14 +168,14 @@ export function TopBar() {
           <button
             onClick={switchToSimulate}
             title="Simulate Mode (Tab)"
-            className={`px-2.5 py-0.5 rounded-sm text-[11px] font-medium flex items-center gap-1 transition ${
+            className={`px-3 py-1 rounded text-[11px] font-medium flex items-center gap-1.5 transition ${
               mode === 'simulate'
-                ? 'bg-[#e5e5e5] text-[#1e1e1e]'
-                : 'text-[#9e9e9e] hover:text-white'
+                ? 'bg-[#e5e5e7] text-[#141416] shadow-sm'
+                : 'text-[#9a9aa0] hover:text-white'
             }`}
           >
             <Play className="w-3 h-3" />
-            Sim
+            SIM
           </button>
         </div>
       </div>
@@ -253,11 +258,41 @@ export function TopBar() {
           </div>
 
           <button
+            onClick={() => {
+              const next = !isExploring;
+              updateConfig({ exploration_mode: next });
+              simClient.setExplorationMode(next);
+            }}
+            title="Exploration Mode — Crowd freely explores & stays spread apart"
+            className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 border transition ${
+              isExploring
+                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/60 shadow-sm'
+                : 'bg-[#161618] text-[#a0a0a6] border-[#34343a] hover:text-white hover:border-[#4c4c54]'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5" />
+            Explore
+          </button>
+
+          <button
+            onClick={() => setShowHeatmap(!showHeatmap)}
+            title="Toggle Thermal Heatmap Filter (H)"
+            className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 border transition ${
+              showHeatmap
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 shadow-sm'
+                : 'bg-[#161618] text-[#a0a0a6] border-[#34343a] hover:text-white hover:border-[#4c4c54]'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5" />
+            Heatmap
+          </button>
+
+          <button
             onClick={() => simClient.setEvacuating(!isEvacuating)}
-            className={`px-2 py-0.5 rounded-sm text-[11px] font-medium flex items-center gap-1 border ${
+            className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 border transition ${
               isEvacuating
                 ? 'bg-red-700 text-white border-red-500'
-                : 'bg-[#1e1e1e] text-red-400 border-[#3a3a3d] hover:border-red-500/60'
+                : 'bg-[#161618] text-red-400 border-[#34343a] hover:border-red-500/60'
             }`}
           >
             <AlertTriangle className="w-3 h-3" />

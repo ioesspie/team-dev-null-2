@@ -48,6 +48,9 @@ pub enum ClientCommand {
     SetEvacuating {
         evacuating: bool,
     },
+    SetExplorationMode {
+        enabled: bool,
+    },
     UpdateConfig {
         config: SimConfig,
     },
@@ -143,21 +146,17 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let (mut sender, mut receiver) = socket.split();
     let mut rx = state.broadcast_tx.subscribe();
 
-    // Send initial snapshot immediately on connect
-    let (init_layout, init_tel, init_frame) = {
+    // Send initial telemetry & frame on connect (do NOT overwrite client's saved layout with LayoutSync;
+    // LayoutSync is only broadcast when external MCP tools edit the layout).
+    let (init_tel, init_frame) = {
         let eng = state.engine.lock().unwrap();
-        let l = serde_json::to_string(&ServerJsonEvent::LayoutSync {
-            layout: eng.layout.clone(),
-        })
-        .unwrap();
         let t = serde_json::to_string(&ServerJsonEvent::Telemetry {
             data: eng.telemetry(),
         })
         .unwrap();
         let f = Bytes::from(eng.encode_binary_frame());
-        (l, t, f)
+        (t, f)
     };
-    let _ = sender.send(Message::Text(init_layout.into())).await;
     let _ = sender.send(Message::Text(init_tel.into())).await;
     let _ = sender.send(Message::Binary(init_frame)).await;
 
@@ -233,8 +232,17 @@ fn handle_command(state: &AppState, cmd: ClientCommand) {
                 eng.set_evacuating(evacuating);
                 emit_snapshot = true;
             }
+            ClientCommand::SetExplorationMode { enabled } => {
+                eng.set_exploration_mode(enabled);
+                emit_snapshot = true;
+            }
             ClientCommand::UpdateConfig { config } => {
+                let prev_explore = eng.layout.config.exploration_mode;
+                let next_explore = config.exploration_mode;
                 eng.layout.config = config;
+                if prev_explore != next_explore {
+                    eng.set_exploration_mode(next_explore);
+                }
                 emit_snapshot = true;
             }
         }
