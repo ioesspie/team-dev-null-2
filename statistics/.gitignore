@@ -1,0 +1,23 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Environment
+.env.local
+
+# Runtime generated artifacts (keep .gitkeep)
+runtime_data/*
+!runtime_data/.gitkeep
+
+# Large model weights dropped in locally (keep .gitkeep)
+kaggle_dropin/weights/*
+!kaggle_dropin/weights/.gitkeep
+
+# IDE
+.vscode/
+.idea/
