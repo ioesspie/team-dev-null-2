@@ -6282,23 +6282,35 @@ export function BlueprintCanvas() {
     draggingWholeFenceRef.current = null;
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
+  // Native non-passive wheel listener:
+  // - Two-finger pinch (ctrlKey/metaKey) -> smooth zoom around cursor
+  // - Two-finger scroll (no modifier) -> pan the canvas without zooming (matches Live Ops behavior)
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = canvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
 
-    const prevScale = viewRef.current.scale;
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const nextScale = Math.max(1e-4, Math.min(60, prevScale * factor));
-    const ratio = nextScale / prevScale;
+        const prevScale = viewRef.current.scale;
+        const factor = Math.max(0.75, Math.min(1.35, Math.exp(-e.deltaY * 0.01)));
+        const nextScale = Math.max(1e-4, Math.min(60, prevScale * factor));
+        const ratio = nextScale / prevScale;
 
-    viewRef.current.offsetX = mx - (mx - viewRef.current.offsetX) * ratio;
-    viewRef.current.offsetY = my - (my - viewRef.current.offsetY) * ratio;
-    viewRef.current.scale = nextScale;
-  };
+        viewRef.current.offsetX = mx - (mx - viewRef.current.offsetX) * ratio;
+        viewRef.current.offsetY = my - (my - viewRef.current.offsetY) * ratio;
+        viewRef.current.scale = nextScale;
+      } else {
+        viewRef.current.offsetX -= e.deltaX;
+        viewRef.current.offsetY -= e.deltaY;
+      }
+    };
+    canvas.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   return (
     <div ref={containerRef} className="relative flex-1 overflow-hidden bg-[#18181a]">
@@ -6314,7 +6326,6 @@ export function BlueprintCanvas() {
           hoverNodeRef.current = null;
           hoverEdgeRef.current = null;
         }}
-        onWheel={handleWheel}
         onContextMenu={(e) => e.preventDefault()}
         className={`w-full h-full block ${
           mode === 'edit' && activeTool === 'pan'

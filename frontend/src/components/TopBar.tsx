@@ -12,6 +12,7 @@ import {
   Pause,
   PencilRuler,
   Play,
+  Radio,
   Redo2,
   RotateCcw,
   SlidersHorizontal,
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react';
 import { saveRecentProject } from '../services/recents';
 import { simClient } from '../services/simClient';
-import { type SimLayerVisibility, useFestivalStore } from '../store/useFestivalStore';
+import { isEmbedMode, type SimLayerVisibility, useFestivalStore } from '../store/useFestivalStore';
 import type { FestivalLayout, FestivalScenario } from '../types/festival';
 import { TidewatchLogo } from './TidewatchLogo';
 
@@ -479,6 +480,25 @@ export function TopBar() {
           className="p-1.5 rounded-sm text-[#a0a0a0] hover:text-white hover:bg-[#333336]"
         >
           <HelpCircle className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          onClick={() => {
+            simClient.loadLayout(layout);
+            if (isEmbedMode() && window.parent !== window) {
+              window.parent.postMessage({ type: 'tidewatch:jump-live-ops' }, '*');
+            } else {
+              const dashboardUrl =
+                (import.meta.env.VITE_DASHBOARD_URL as string | undefined) ||
+                'http://localhost:5174';
+              window.open(`${dashboardUrl.replace(/\/+$/, '')}/?mode=live#live-ops`, '_blank', 'noopener,noreferrer');
+            }
+          }}
+          title="Inspect this simulation in Tidewatch Live Ops (LIVE mode)"
+          className="ml-1 flex items-center gap-1 px-2 py-0.5 rounded-sm bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/45 text-[10px] font-mono font-semibold text-emerald-300 transition cursor-pointer"
+        >
+          <Radio className="w-3 h-3 text-emerald-400" />
+          <span>Live Ops</span>
         </button>
 
         <div

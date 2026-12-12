@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+use crate::live_api::LiveHistory;
 use crate::model::{FestivalLayout, FestivalScenario, SimConfig, TelemetrySnapshot};
 use crate::sim::SimEngine;
 
@@ -16,6 +18,8 @@ use crate::sim::SimEngine;
 pub struct AppState {
     pub engine: Arc<Mutex<SimEngine>>,
     pub broadcast_tx: broadcast::Sender<ServerBroadcast>,
+    pub live_history: Arc<Mutex<LiveHistory>>,
+    pub venue_version: Arc<AtomicU64>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,13 +74,39 @@ pub enum ServerJsonEvent {
 impl AppState {
     pub fn new(layout: FestivalLayout) -> Self {
         let (broadcast_tx, _) = broadcast::channel(64);
+        let engine = SimEngine::new(layout);
+        let mut history = LiveHistory::new();
+        history.maybe_record(&engine, 1);
         Self {
-            engine: Arc::new(Mutex::new(SimEngine::new(layout))),
+            engine: Arc::new(Mutex::new(engine)),
             broadcast_tx,
+            live_history: Arc::new(Mutex::new(history)),
+            venue_version: Arc::new(AtomicU64::new(1)),
         }
     }
 
+    pub fn venue_version(&self) -> u64 {
+        self.venue_version.load(Ordering::Relaxed)
+    }
+
+    pub fn bump_venue_version_and_reset_history(&self) {
+        let ver = self.venue_version.fetch_add(1, Ordering::Relaxed) + 1;
+        let eng = self.engine.lock().unwrap();
+        let mut hist = self.live_history.lock().unwrap();
+        hist.clear();
+        hist.maybe_record(&eng, ver);
+    }
+
+    pub fn reset_history(&self) {
+        let ver = self.venue_version();
+        let eng = self.engine.lock().unwrap();
+        let mut hist = self.live_history.lock().unwrap();
+        hist.clear();
+        hist.maybe_record(&eng, ver);
+    }
+
     pub fn broadcast_layout_and_snapshot(&self) {
+        self.bump_venue_version_and_reset_history();
         let (layout_json, telemetry_json, frame_bytes) = {
             let eng = self.engine.lock().unwrap();
             let l = serde_json::to_string(&ServerJsonEvent::LayoutSync {
@@ -117,6 +147,11 @@ pub fn spawn_sim_loop(state: AppState) {
                     let dt = (1.0 / 30.0) * (mult / substeps as f32);
                     for _ in 0..substeps {
                         eng.step(dt);
+                    }
+                    {
+                        let ver = state.venue_version();
+                        let mut hist = state.live_history.lock().unwrap();
+                        hist.maybe_record(&eng, ver);
                     }
                     frame_to_send = Some(Bytes::from(eng.encode_binary_frame()));
                     telemetry_counter += 1;
@@ -197,6 +232,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
 
 fn handle_command(state: &AppState, cmd: ClientCommand) {
     let mut emit_snapshot = false;
+    let mut layout_changed = false;
+    let mut did_reset = false;
     {
         let mut eng = state.engine.lock().unwrap();
         match cmd {
@@ -205,6 +242,7 @@ fn handle_command(state: &AppState, cmd: ClientCommand) {
                 eng.load_layout(layout);
                 eng.running = was_running;
                 emit_snapshot = true;
+                layout_changed = true;
             }
             ClientCommand::Start => {
                 eng.running = true;
@@ -218,6 +256,7 @@ fn handle_command(state: &AppState, cmd: ClientCommand) {
                 eng.running = false;
                 eng.reset();
                 emit_snapshot = true;
+                did_reset = true;
             }
             ClientCommand::SetSpeed { multiplier } => {
                 eng.layout.config.speed_multiplier = multiplier.clamp(0.5, 16.0);
@@ -265,6 +304,12 @@ fn handle_command(state: &AppState, cmd: ClientCommand) {
                 emit_snapshot = true;
             }
         }
+    }
+
+    if layout_changed {
+        state.bump_venue_version_and_reset_history();
+    } else if did_reset {
+        state.reset_history();
     }
 
     if emit_snapshot {

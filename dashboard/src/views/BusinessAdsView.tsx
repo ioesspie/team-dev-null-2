@@ -20,6 +20,8 @@ import {
   YAxis,
 } from 'recharts';
 import { getApiAdapter } from '../api/client';
+import type { LiveSimSource } from '../hooks/useTidewatchData';
+import { computeVenueMockAds } from '../mock/venueMockSim';
 import { SpatialViewport, type SpatialViewportHandle } from '../spatial/SpatialViewport';
 import type {
   AdZoneMetrics,
@@ -40,6 +42,9 @@ interface BusinessAdsViewProps {
   venue: Venue | null;
   dataMode: DataMode;
   sparkline: TimelineSparkPoint[];
+  liveSyncTick?: number;
+  sampleOverride?: boolean;
+  liveSimSource?: LiveSimSource;
 }
 
 type SortKey = 'price_index' | 'price_eur' | 'person_minutes' | 'share';
@@ -59,7 +64,14 @@ const AD_LAYERS: LayerVisibility = {
   densityGrid: false,
 };
 
-export function BusinessAdsView({ venue, dataMode, sparkline }: BusinessAdsViewProps) {
+export function BusinessAdsView({
+  venue,
+  dataMode,
+  sparkline,
+  liveSyncTick = 0,
+  sampleOverride = false,
+  liveSimSource = 'simulator-mock',
+}: BusinessAdsViewProps) {
   const viewportRef = useRef<SpatialViewportHandle>(null);
 
   const [fromT, setFromT] = useState<number>(0);
@@ -70,17 +82,46 @@ export function BusinessAdsView({ venue, dataMode, sparkline }: BusinessAdsViewP
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>('main-stage');
   const [sortKey, setSortKey] = useState<SortKey>('price_index');
   const [sortAsc, setSortAsc] = useState<boolean>(false);
+  const hasLoadedOnceRef = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
-    const adapter = getApiAdapter(dataMode);
-    setLoading(true);
     setError(null);
+
+    // LIVE mode with local Sample Overwrite -> offline MockApiAdapter
+    if (dataMode === 'live' && sampleOverride) {
+      getApiAdapter('mock')
+        .getAds(fromT, toT, controller.signal)
+        .then((rows) => {
+          if (controller.signal.aborted) return;
+          hasLoadedOnceRef.current = true;
+          setAdData(rows);
+          setLoading(false);
+        })
+        .catch(() => {});
+      return () => controller.abort();
+    }
+
+    // LIVE mode with Simulator venue JSON + generated mock simulation
+    if (dataMode === 'live' && liveSimSource === 'simulator-mock') {
+      if (venue) {
+        hasLoadedOnceRef.current = true;
+        setAdData(computeVenueMockAds(fromT, toT, venue));
+        setLoading(false);
+      }
+      return () => controller.abort();
+    }
+
+    const adapter = getApiAdapter(dataMode);
+    if (!hasLoadedOnceRef.current) {
+      setLoading(true);
+    }
 
     adapter
       .getAds(fromT, toT, controller.signal)
       .then((rows) => {
         if (controller.signal.aborted) return;
+        hasLoadedOnceRef.current = true;
         setAdData(rows);
         setLoading(false);
       })
@@ -92,7 +133,7 @@ export function BusinessAdsView({ venue, dataMode, sparkline }: BusinessAdsViewP
       });
 
     return () => controller.abort();
-  }, [fromT, toT, dataMode]);
+  }, [fromT, toT, dataMode, liveSyncTick, sampleOverride, liveSimSource, venue]);
 
   const sortedAds = useMemo(() => {
     const copy = [...adData];

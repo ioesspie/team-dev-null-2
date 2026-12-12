@@ -1,3 +1,4 @@
+mod live_api;
 mod mcp;
 mod model;
 mod sim;
@@ -33,6 +34,16 @@ async fn main() {
         .route("/api/health", get(health))
         .route("/ws/sim", get(ws_handler))
         .route("/mcp", post(mcp::mcp_http_handler))
+        // Live Ops & Business Ads API backed by live SimEngine
+        .route("/venue", get(live_api::get_venue))
+        .route("/timeline", get(live_api::get_timeline))
+        .route("/timeline/summary", get(live_api::get_timeline_summary))
+        .route("/density", get(live_api::get_density))
+        .route("/zones", get(live_api::get_zones))
+        .route("/alerts", get(live_api::get_alerts))
+        .route("/incident", post(live_api::post_incident))
+        .route("/route", get(live_api::get_route))
+        .route("/ads", get(live_api::get_ads))
         .layer(cors)
         .with_state(state);
 

@@ -1,5 +1,5 @@
-import { FastForward, Pause, Play } from 'lucide-react';
-import type { TimelineSparkPoint } from '../types/contracts';
+import { FastForward, Pause, Play, Radio } from 'lucide-react';
+import type { DataMode, TimelineSparkPoint } from '../types/contracts';
 import { formatFestivalTime } from '../utils/format';
 
 interface TimelineScrubberProps {
@@ -13,6 +13,9 @@ interface TimelineScrubberProps {
   onJumpPlus5Min: () => void;
   sparkline: TimelineSparkPoint[];
   gatesOpenMin?: number;
+  dataMode?: DataMode;
+  followLive?: boolean;
+  onToggleFollowLive?: () => void;
 }
 
 const SPEEDS: (0.5 | 1 | 2)[] = [0.5, 1, 2];
@@ -36,11 +39,17 @@ export function TimelineScrubber({
   onJumpPlus5Min,
   sparkline,
   gatesOpenMin = 20 * 60,
+  dataMode = 'mock',
+  followLive = false,
+  onToggleFollowLive,
 }: TimelineScrubberProps) {
   const minT = timeline.length > 0 ? timeline[0] : 0;
-  const maxT = timeline.length > 0 ? timeline[timeline.length - 1] : 210 * 60;
+  const maxT = timeline.length > 0 ? timeline[timeline.length - 1] : dataMode === 'live' ? 0 : 210 * 60;
   const span = Math.max(1, maxT - minT);
-  const progressPct = Math.min(100, Math.max(0, ((currentTimeS - minT) / span) * 100));
+  const isLiveShort = dataMode === 'live' && span < 600;
+  const sliderStep = isLiveShort ? 1 : 60;
+  const progressPct =
+    maxT <= minT ? 100 : Math.min(100, Math.max(0, ((currentTimeS - minT) / span) * 100));
 
   // Build SVG sparkline path from sparkline peakPpm2 values
   const sparkW = 360;
@@ -102,21 +111,41 @@ export function TimelineScrubber({
           ))}
         </div>
 
-        {/* Prominent +5 min Quick-Jump Button (critical for live demo route recalculation) */}
-        <button
-          type="button"
-          onClick={onJumpPlus5Min}
-          disabled={currentTimeS >= maxT}
-          title="Jump forward 5 simulated minutes to observe crowd shift & ambulance rerouting"
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500/20 to-orange-500/20 hover:from-cyan-500/30 hover:to-orange-500/30 border border-cyan-400/40 text-[11px] font-mono font-semibold text-white transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-        >
-          <FastForward className="w-3 h-3 text-cyan-300" />
-          <span>+5 min</span>
-        </button>
+        {/* Follow Live Toggle (LIVE mode) OR +5 min Quick-Jump Button */}
+        {dataMode === 'live' && onToggleFollowLive ? (
+          <button
+            type="button"
+            onClick={onToggleFollowLive}
+            title={
+              followLive
+                ? 'Tracking live Rust simulator head automatically'
+                : 'Click to jump to live head and follow real-time simulation updates'
+            }
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-semibold transition-all cursor-pointer shrink-0 ${
+              followLive
+                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
+                : 'bg-[#1C1C20] border-white/[0.12] text-zinc-300 hover:text-white hover:border-emerald-400/40'
+            }`}
+          >
+            <Radio className={`w-3 h-3 ${followLive ? 'text-emerald-400 animate-pulse' : 'text-zinc-400'}`} />
+            <span>{followLive ? 'LIVE' : 'Follow Live'}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onJumpPlus5Min}
+            disabled={currentTimeS >= maxT}
+            title="Jump forward 5 simulated minutes to observe crowd shift & ambulance rerouting"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500/20 to-orange-500/20 hover:from-cyan-500/30 hover:to-orange-500/30 border border-cyan-400/40 text-[11px] font-mono font-semibold text-white transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+          >
+            <FastForward className="w-3 h-3 text-cyan-300" />
+            <span>+5 min</span>
+          </button>
+        )}
 
         {/* Current Time Readout */}
-        <div className="w-12 text-right font-mono text-[13px] font-semibold text-white tabular-nums shrink-0">
-          {formatFestivalTime(currentTimeS, gatesOpenMin)}
+        <div className="w-14 text-right font-mono text-[13px] font-semibold text-white tabular-nums shrink-0">
+          {isLiveShort ? `T+${Math.round(currentTimeS)}s` : formatFestivalTime(currentTimeS, gatesOpenMin)}
         </div>
 
         {/* Sparkline + Scrubbable Slider Track */}
@@ -165,32 +194,50 @@ export function TimelineScrubber({
               type="range"
               aria-label="Festival Timeline Scrubber"
               min={minT}
-              max={maxT}
-              step={60}
-              value={currentTimeS}
+              max={Math.max(minT, maxT)}
+              step={sliderStep}
+              value={Math.min(Math.max(currentTimeS, minT), Math.max(minT, maxT))}
               onChange={(e) => onSeek(Number(e.target.value))}
               className="tw-slider relative z-10 w-full h-full opacity-95"
             />
           </div>
 
           {/* Clickable Milestone Markers */}
-          <div className="flex items-center justify-between text-[9px] font-mono text-zinc-500">
-            {DEMO_MARKERS.map((m) => {
-              const active = Math.abs(currentTimeS - m.t) <= 180;
-              return (
-                <button
-                  key={m.t}
-                  type="button"
-                  onClick={() => onSeek(m.t)}
-                  className={`hover:text-zinc-200 transition-colors cursor-pointer ${
-                    active ? 'text-cyan-300 font-semibold' : ''
-                  }`}
-                >
-                  {m.label}
-                </button>
-              );
-            })}
-          </div>
+          {isLiveShort ? (
+            <div className="flex items-center justify-between text-[9px] font-mono text-zinc-500">
+              <span>Start (T+{Math.round(minT)}s)</span>
+              <span className="text-zinc-400">
+                {timeline.length} live frame{timeline.length === 1 ? '' : 's'} buffered
+              </span>
+              <button
+                type="button"
+                onClick={() => onSeek(maxT)}
+                className={`hover:text-zinc-200 transition-colors cursor-pointer ${
+                  followLive ? 'text-emerald-300 font-semibold' : ''
+                }`}
+              >
+                Live Head (T+{Math.round(maxT)}s)
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between text-[9px] font-mono text-zinc-500">
+              {DEMO_MARKERS.map((m) => {
+                const active = Math.abs(currentTimeS - m.t) <= 180;
+                return (
+                  <button
+                    key={m.t}
+                    type="button"
+                    onClick={() => onSeek(m.t)}
+                    className={`hover:text-zinc-200 transition-colors cursor-pointer ${
+                      active ? 'text-cyan-300 font-semibold' : ''
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     </div>

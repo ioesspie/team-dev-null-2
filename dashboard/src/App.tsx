@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Cpu, Radio, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ArrowLeftRight, Cpu, FileDown, Radio, RefreshCw, TrendingUp } from 'lucide-react';
 import {
   ParallaxBackdrop,
   RevealHeader,
@@ -25,6 +25,7 @@ const SECTION_IDS: AppView[] = [
 
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('home');
+  const [confirmSampleOpen, setConfirmSampleOpen] = useState<boolean>(false);
   const data = useTidewatchData();
 
   const isProgrammaticScrollRef = useRef(false);
@@ -33,8 +34,17 @@ export default function App() {
   const totalAttendance = Math.round(data.densityFrame?.totalPeople ?? 0);
   const peakPpm2 = data.densityFrame?.peakPpm2 ?? 0;
 
-  // Ensure initial page position starts at #home on load
+  // Handle initial hash (e.g. #live-ops or #simulator from standalone Simulator) or start at #home
   useEffect(() => {
+    const hash = window.location.hash.replace(/^#/, '') as AppView;
+    if (SECTION_IDS.includes(hash) && hash !== 'home') {
+      const el = document.getElementById(hash);
+      if (el) {
+        setActiveView(hash);
+        el.scrollIntoView({ behavior: 'auto', block: 'start' });
+        return;
+      }
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
@@ -56,6 +66,19 @@ export default function App() {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, []);
+
+  // Listen for postMessage from embedded Simulator toolbar ("Live Ops" button)
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.data && typeof e.data === 'object' && (e.data as { type?: string }).type === 'tidewatch:jump-live-ops') {
+        data.setDataMode('live');
+        data.restoreFromSimulator();
+        handleNavigate('live-ops');
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [data.setDataMode, data.restoreFromSimulator, handleNavigate]);
 
   // IntersectionObserver scroll-spy to keep TopBar active pill synced with viewport
   useEffect(() => {
@@ -179,11 +202,49 @@ export default function App() {
                       Tidewatch Live Ops Workspace
                     </span>
                     <span className="text-white/15">|</span>
-                    <span className="font-mono text-[10px] text-emerald-400">INTERACTIVE CANVAS</span>
+                    <span className="font-mono text-[10px] text-emerald-400 truncate">
+                      {data.dataMode === 'live'
+                        ? data.sampleOverride
+                          ? 'SAMPLE OVERWRITE (SIMULATOR UNCHANGED)'
+                          : data.liveSimSource === 'rust-live'
+                            ? 'LIVE RUST STREAM'
+                            : 'SIMULATOR JSON + MOCK SIM'
+                        : 'INTERACTIVE CANVAS'}
+                    </span>
                   </div>
-                  <span className="hidden sm:inline font-mono text-[10px] text-zinc-500">
-                    Drag to pan · ⌘/Ctrl + scroll to zoom
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {data.dataMode === 'live' && !data.sampleOverride && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmSampleOpen(true)}
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[10px] font-mono text-amber-300 transition-colors cursor-pointer"
+                        title="Overwrite current Live Ops project with the Beach Please 2027 sample (does not modify the Simulator)"
+                      >
+                        <FileDown className="w-3 h-3" />
+                        <span>Overwrite with Sample</span>
+                      </button>
+                    )}
+                    {data.dataMode === 'live' && data.sampleOverride && (
+                      <button
+                        type="button"
+                        onClick={data.restoreFromSimulator}
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[10px] font-mono text-emerald-300 transition-colors cursor-pointer"
+                        title="Reload the active venue JSON from the CAD Simulator"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Reload Simulator JSON</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleNavigate('simulator')}
+                      className="flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[10px] font-mono text-cyan-300 transition-colors cursor-pointer"
+                      title="Jump to CAD Simulator to edit layout or control simulation"
+                    >
+                      <Cpu className="w-3 h-3" />
+                      <span>Edit in Simulator</span>
+                    </button>
+                  </div>
                 </div>
 
                 <LiveOpsView
@@ -192,6 +253,17 @@ export default function App() {
                   venueError={data.venueError}
                   frameError={data.frameError}
                   onRetryLoad={data.retryLoad}
+                  dataMode={
+                    data.dataMode === 'live' &&
+                    !data.sampleOverride &&
+                    data.liveSimSource === 'rust-live'
+                      ? 'live'
+                      : data.dataMode === 'live'
+                        ? 'mock'
+                        : data.dataMode
+                  }
+                  followLive={data.followLive}
+                  onToggleFollowLive={data.toggleFollowLive}
                   timeline={data.timeline}
                   sparkline={data.sparkline}
                   currentTimeS={data.currentTimeS}
@@ -242,6 +314,9 @@ export default function App() {
                   venue={data.venue}
                   dataMode={data.dataMode}
                   sparkline={data.sparkline}
+                  liveSyncTick={data.liveSyncTick}
+                  sampleOverride={data.sampleOverride}
+                  liveSimSource={data.liveSimSource}
                 />
               </div>
             </ScrollStage>
@@ -275,12 +350,110 @@ export default function App() {
 
             <ScrollStage accent="cyan">
               <div className="h-[78vh] min-h-[600px] max-h-[820px] rounded-2xl border border-white/[0.12] bg-[#141416] shadow-2xl overflow-hidden flex flex-col">
-                <SimulatorView />
+                <SimulatorView
+                  onJumpToLiveOps={() => {
+                    if (data.dataMode !== 'live') {
+                      data.setDataMode('live');
+                    }
+                    data.restoreFromSimulator();
+                    handleNavigate('live-ops');
+                  }}
+                />
               </div>
             </ScrollStage>
           </div>
         </section>
       </main>
+
+      {/* Warning Confirmation Modal before overwriting Live Ops JSON with Sample */}
+      {confirmSampleOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="overwrite-sample-title"
+        >
+          <div className="max-w-md w-full rounded-2xl bg-[#141416] border border-amber-500/40 p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3
+                  id="overwrite-sample-title"
+                  className="text-sm font-semibold text-white tracking-tight"
+                >
+                  Overwrite Live Ops Project with Sample?
+                </h3>
+                <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                  This will replace the current Live Ops venue JSON and mock simulation with the{' '}
+                  <strong className="text-zinc-200">Beach Please 2027</strong> sample project.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 text-[11px] text-emerald-200 leading-relaxed">
+              <strong className="font-semibold text-emerald-300">Simulator layout is safe:</strong>{' '}
+              Overwriting here only updates the Dashboard view and will <strong>not</strong> modify
+              your layout in the CAD Simulator. You can click <em>Reload Simulator JSON</em> anytime
+              to restore it.
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmSampleOpen(false)}
+                className="px-3.5 py-2 rounded-lg bg-[#1C1C20] hover:bg-white/[0.1] border border-white/[0.1] text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmSampleOpen(false);
+                  data.overwriteWithSample();
+                }}
+                className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#09090B] text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Yes, Overwrite Live Ops
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Always-visible Floating Quick-Switch Pill for effortless cycling between Simulator & Live Ops */}
+      <div className="fixed bottom-5 right-5 z-40 flex items-center gap-1.5">
+        {activeView === 'simulator' ? (
+          <button
+            type="button"
+            onClick={() => {
+              if (data.dataMode !== 'live') {
+                data.setDataMode('live');
+              }
+              data.restoreFromSimulator();
+              handleNavigate('live-ops');
+            }}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#141416]/95 hover:bg-[#1C1C20] backdrop-blur-md border border-emerald-400/45 text-xs font-medium text-emerald-200 shadow-2xl transition-all cursor-pointer"
+            title="Switch to LIVE mode and jump to Live Ops heatmap, alerts & emergency routing"
+          >
+            <Radio className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Jump to Live Ops</span>
+            <ArrowLeftRight className="w-3 h-3 text-emerald-400/70" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => handleNavigate('simulator')}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#141416]/95 hover:bg-[#1C1C20] backdrop-blur-md border border-cyan-400/45 text-xs font-medium text-cyan-200 shadow-2xl transition-all cursor-pointer"
+            title="Jump to CAD Simulator to edit layout or control simulation"
+          >
+            <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Jump to Simulator</span>
+            <ArrowLeftRight className="w-3 h-3 text-cyan-400/70" />
+          </button>
+        )}
+      </div>
     </div>
   );
 }

@@ -89,6 +89,22 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
     const panRafRef = useRef<number | null>(null);
     const pendingPanRef = useRef<{ panX: number; panY: number } | null>(null);
     const hasInitialFitRef = useRef(false);
+    const prevVenueDimsRef = useRef<{ w: number; h: number }>({
+      w: venue.width,
+      h: venue.height,
+    });
+
+    // Auto-refit camera if venue grid dimensions change (e.g. MOCK <-> LIVE or land resized),
+    // while preserving user's pan/zoom when only obstacles/zones change within the same bounds.
+    useEffect(() => {
+      if (
+        prevVenueDimsRef.current.w !== venue.width ||
+        prevVenueDimsRef.current.h !== venue.height
+      ) {
+        prevVenueDimsRef.current = { w: venue.width, h: venue.height };
+        setCamera(computeFitCamera(venue.width, venue.height, size.width, size.height, 48));
+      }
+    }, [venue.width, venue.height, size.width, size.height]);
     const dragRef = useRef<{
       active: boolean;
       moved: boolean;
@@ -307,14 +323,11 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
       focusOnGrid,
     ]);
 
-    // Attach a non-passive wheel listener ONLY while Ctrl / Cmd is held down.
-    // During normal mouse-wheel scrolling there is NO wheel listener on the canvas,
-    // so the browser stays on the fast compositor scroll thread with zero stutter or re-renders.
+    // Native wheel listener: supports macOS/Windows two-finger pinch-to-zoom (browser sets ctrlKey=true
+    // without firing keydown) AND Ctrl/Cmd + scroll, while normal two-finger scroll passes through to page.
     useEffect(() => {
       const el = canvasWrapRef.current;
       if (!el) return;
-
-      let wheelAttached = false;
 
       const onNativeWheel = (e: WheelEvent) => {
         if (!e.ctrlKey && !e.metaKey) return;
@@ -322,39 +335,14 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
         const rect = el.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
-        const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+        const factor = Math.max(0.78, Math.min(1.28, Math.exp(-e.deltaY * 0.01)));
         setCamera((c) => zoomCameraAt(c, sx, sy, factor));
       };
 
-      const attachWheel = () => {
-        if (wheelAttached) return;
-        wheelAttached = true;
-        el.addEventListener('wheel', onNativeWheel, { passive: false });
-      };
-
-      const detachWheel = () => {
-        if (!wheelAttached) return;
-        wheelAttached = false;
-        el.removeEventListener('wheel', onNativeWheel);
-      };
-
-      const onKeyDown = (e: KeyboardEvent) => {
-        if (e.ctrlKey || e.metaKey) attachWheel();
-      };
-
-      const onKeyUp = (e: KeyboardEvent) => {
-        if (!e.ctrlKey && !e.metaKey) detachWheel();
-      };
-
-      window.addEventListener('keydown', onKeyDown);
-      window.addEventListener('keyup', onKeyUp);
-      window.addEventListener('blur', detachWheel);
+      el.addEventListener('wheel', onNativeWheel, { passive: false });
 
       return () => {
-        detachWheel();
-        window.removeEventListener('keydown', onKeyDown);
-        window.removeEventListener('keyup', onKeyUp);
-        window.removeEventListener('blur', detachWheel);
+        el.removeEventListener('wheel', onNativeWheel);
         if (panRafRef.current !== null) {
           window.cancelAnimationFrame(panRafRef.current);
           panRafRef.current = null;

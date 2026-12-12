@@ -67,6 +67,8 @@ export interface Venue {
   id: string;
   name: string;
   subtitle: string;
+  /** Monotonically increasing layout version from live Rust simulator */
+  version?: number;
   cell_m: number;
   width: number;
   height: number;

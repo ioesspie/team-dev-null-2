@@ -9,26 +9,37 @@ import { ToolPalette } from './components/ToolPalette';
 import { TopBar } from './components/TopBar';
 import { saveRecentProject } from './services/recents';
 import { simClient } from './services/simClient';
-import { SESSION_STORAGE_KEY, useFestivalStore } from './store/useFestivalStore';
+import { isEmbedMode, SESSION_STORAGE_KEY, useFestivalStore } from './store/useFestivalStore';
 
 export default function App() {
+  const embedded = isEmbedMode();
   const page = useFestivalStore((s) => s.page);
   const mode = useFestivalStore((s) => s.mode);
   const connected = useFestivalStore((s) => s.connected);
   const telemetry = useFestivalStore((s) => s.telemetry);
-  const [booting, setBooting] = useState(true);
+  const [booting, setBooting] = useState(!embedded);
 
   useEffect(() => {
+    if (embedded) {
+      if (useFestivalStore.getState().page !== 'workspace') {
+        useFestivalStore.getState().setPage('workspace');
+      }
+      return;
+    }
     const t = window.setTimeout(() => setBooting(false), 380);
     return () => window.clearTimeout(t);
-  }, []);
+  }, [embedded]);
 
   useEffect(() => {
     const unsubStatus = simClient.onStatus((isConn) => {
       useFestivalStore.getState().setConnected(isConn);
       if (isConn) {
         const cur = useFestivalStore.getState();
-        simClient.loadLayout(cur.layout);
+        // When embedded on the Dashboard site, start empty without clobbering an active standalone Simulator layout
+        // on `:3001` until the user actually edits or starts simulating inside the embedded canvas.
+        if (!embedded) {
+          simClient.loadLayout(cur.layout);
+        }
         if (cur.page === 'workspace' && cur.mode === 'simulate') {
           simClient.start();
         }
@@ -63,6 +74,9 @@ export default function App() {
       const name = cur.projectName.trim() || 'Untitled Scheme';
       if (cur.page === 'workspace') {
         saveRecentProject(name, cur.layout);
+        if (cur.mode === 'edit' && cur.connected) {
+          simClient.loadLayout(cur.layout);
+        }
       }
       try {
         localStorage.setItem(
@@ -414,7 +428,7 @@ export default function App() {
     );
   }
 
-  if (page === 'landing') {
+  if (page === 'landing' && !embedded) {
     return <LandingPage />;
   }
 

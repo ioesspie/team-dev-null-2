@@ -4,16 +4,21 @@ import {
   Cpu,
   ExternalLink,
   MousePointerClick,
+  Radio,
   RefreshCw,
 } from 'lucide-react';
 import { APP_CONFIG } from '../api/config';
+
+interface SimulatorViewProps {
+  onJumpToLiveOps?: () => void;
+}
 
 /**
  * Persistent Embedded Rust CAD & Crowd Simulator View.
  * Mounted permanently as its own full-viewport section in the vertical scroll flow
  * so scrolling never unmounts or resets the running Rust simulation.
  */
-export function SimulatorView() {
+export function SimulatorView({ onJumpToLiveOps }: SimulatorViewProps) {
   const simulatorUrl = APP_CONFIG.simulatorUrl;
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -101,6 +106,20 @@ export function SimulatorView() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onJumpToLiveOps && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsInteractive(false);
+                onJumpToLiveOps();
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[10px] font-mono text-emerald-300 transition-colors cursor-pointer"
+              title="Switch to LIVE mode and jump to Live Ops heatmap & routing"
+            >
+              <Radio className="w-3 h-3" />
+              <span>Inspect in Live Ops</span>
+            </button>
+          )}
           {status !== 'offline' && (
             <button
               type="button"

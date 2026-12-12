@@ -240,8 +240,43 @@ function loadSavedSession(): SavedSession | null {
   return null;
 }
 
-const savedSession = loadSavedSession();
-const initialLayout = savedSession ? savedSession.layout : normalizeLands(deepClone(PRESETS[0].layout));
+export function isEmbedMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URLSearchParams(window.location.search).get('embed') === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function createEmptyLayout(): FestivalLayout {
+  return {
+    width: 120,
+    height: 80,
+    site_boundary: [],
+    lands: [],
+    stages: [],
+    fences: [],
+    roads: [],
+    guards: [],
+    ad_spots: [],
+    gates: [],
+    config: {
+      target_crowd_size: 1200,
+      difficult_ratio: 0.3,
+      vip_ratio: 0.1,
+      injury_density_threshold: 4.5,
+      injury_exposure_seconds: 2.5,
+      speed_multiplier: 1.0,
+      exploration_mode: false,
+      scenario: 'normal',
+    },
+  };
+}
+
+const embeddedOnBoot = isEmbedMode();
+const savedSession = embeddedOnBoot ? null : loadSavedSession();
+const initialLayout = savedSession ? savedSession.layout : createEmptyLayout();
 
 function commit(state: FestivalState, nextLayout: FestivalLayout): Partial<FestivalState> {
   const past = [...state.past.slice(-29), deepClone(state.layout)];
@@ -249,8 +284,8 @@ function commit(state: FestivalState, nextLayout: FestivalLayout): Partial<Festi
 }
 
 export const useFestivalStore = create<FestivalState>((set) => ({
-  page: savedSession?.page ?? 'landing',
-  projectName: savedSession?.projectName ?? 'Main Stage Bottleneck',
+  page: embeddedOnBoot ? 'workspace' : (savedSession?.page ?? 'landing'),
+  projectName: savedSession?.projectName ?? 'Untitled Scheme',
   layout: initialLayout,
   past: [],
   future: [],

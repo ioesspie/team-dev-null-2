@@ -7,6 +7,7 @@ import { SpatialViewport, type SpatialViewportHandle } from '../spatial/SpatialV
 import type {
   ActiveTool,
   AlertItem,
+  DataMode,
   DensityFrame,
   LayerVisibility,
   RouteResponse,
@@ -21,6 +22,9 @@ interface LiveOpsViewProps {
   venueError: string | null;
   frameError: string | null;
   onRetryLoad: () => void;
+  dataMode: DataMode;
+  followLive: boolean;
+  onToggleFollowLive: () => void;
   timeline: number[];
   sparkline: TimelineSparkPoint[];
   currentTimeS: number;
@@ -48,6 +52,9 @@ export function LiveOpsView({
   venueError,
   frameError,
   onRetryLoad,
+  dataMode,
+  followLive,
+  onToggleFollowLive,
   timeline,
   sparkline,
   currentTimeS,
@@ -73,6 +80,13 @@ export function LiveOpsView({
   const [activeTool, setActiveTool] = useState<ActiveTool>('select');
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>('main-stage');
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+
+  // Keep selected zone valid when venue geometry changes (e.g. switching MOCK <-> LIVE or editing layout)
+  useEffect(() => {
+    if (!venue) return;
+    if (selectedZoneId && venue.zones.some((z) => z.id === selectedZoneId)) return;
+    setSelectedZoneId(venue.zones[0]?.id ?? null);
+  }, [venue, selectedZoneId]);
   const [layers, setLayers] = useState<LayerVisibility>({
     heatmap: true,
     zones: true,
@@ -148,7 +162,8 @@ export function LiveOpsView({
             {venueError || 'Backend returned an empty venue payload.'}
           </p>
           <p className="text-[11px] text-zinc-500">
-            Verify that your FastAPI server is reachable or switch the top-right status pill back to{' '}
+            Verify that your Tidewatch Rust backend (<code className="text-zinc-300">:3001</code>) is
+            reachable or switch the top-right status pill back to{' '}
             <strong className="text-zinc-300">MOCK</strong> mode for offline operation.
           </p>
           <button
@@ -217,6 +232,9 @@ export function LiveOpsView({
           onJumpPlus5Min={onJumpPlus5Min}
           sparkline={sparkline}
           gatesOpenMin={venue.gates_open_min}
+          dataMode={dataMode}
+          followLive={followLive}
+          onToggleFollowLive={onToggleFollowLive}
         />
       </SpatialViewport>
 

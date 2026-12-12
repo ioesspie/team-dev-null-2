@@ -163,6 +163,7 @@ export class LiveApiAdapter implements TidewatchApiAdapter {
       id: typeof raw.id === 'string' ? raw.id : 'venue-live',
       name: typeof raw.name === 'string' ? raw.name : 'Beach Please 2027',
       subtitle: typeof raw.subtitle === 'string' ? raw.subtitle : 'Coastal Venue',
+      version: typeof raw.version === 'number' ? raw.version : undefined,
       width,
       height,
       cell_m,

@@ -16,10 +16,15 @@ export default defineConfig({
     dedupe: ['react', 'react-dom', 'zustand', 'lucide-react'],
   },
   server: {
-    port: 5174,
+    port: 5175,
+    strictPort: true,
     fs: {
       allow: [path.resolve(__dirname, '..')],
     },
+  },
+  preview: {
+    port: 5175,
+    strictPort: true,
   },
   test: {
     environment: 'node',
