@@ -74,8 +74,6 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasWrapRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
-    const zoomHintTimerRef = useRef<number | null>(null);
-    const [showZoomHint, setShowZoomHint] = useState(false);
     const heatmapOffscreenRef = useRef<HTMLCanvasElement | null>(null);
     const terrainOffscreenRef = useRef<HTMLCanvasElement | null>(null);
     const hudCoordRef = useRef<HTMLSpanElement>(null);
@@ -309,40 +307,54 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
       focusOnGrid,
     ]);
 
-    // Wheel zoom toward cursor ONLY when Ctrl / Cmd (or trackpad pinch) is held,
-    // so normal vertical scrolling passes through cleanly to the main page.
+    // Attach a non-passive wheel listener ONLY while Ctrl / Cmd is held down.
+    // During normal mouse-wheel scrolling there is NO wheel listener on the canvas,
+    // so the browser stays on the fast compositor scroll thread with zero stutter or re-renders.
     useEffect(() => {
       const el = canvasWrapRef.current;
       if (!el) return;
 
-      const onNativeWheel = (e: WheelEvent) => {
-        if (e.ctrlKey || e.metaKey) {
-          e.preventDefault();
-          const rect = el.getBoundingClientRect();
-          const sx = e.clientX - rect.left;
-          const sy = e.clientY - rect.top;
-          const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
-          setCamera((c) => zoomCameraAt(c, sx, sy, factor));
-          return;
-        }
+      let wheelAttached = false;
 
-        // Let the page scroll normally; show a brief non-blocking hint
-        setShowZoomHint(true);
-        if (zoomHintTimerRef.current !== null) {
-          window.clearTimeout(zoomHintTimerRef.current);
-        }
-        zoomHintTimerRef.current = window.setTimeout(() => {
-          setShowZoomHint(false);
-          zoomHintTimerRef.current = null;
-        }, 1600);
+      const onNativeWheel = (e: WheelEvent) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+        setCamera((c) => zoomCameraAt(c, sx, sy, factor));
       };
 
-      el.addEventListener('wheel', onNativeWheel, { passive: false });
-      return () => {
+      const attachWheel = () => {
+        if (wheelAttached) return;
+        wheelAttached = true;
+        el.addEventListener('wheel', onNativeWheel, { passive: false });
+      };
+
+      const detachWheel = () => {
+        if (!wheelAttached) return;
+        wheelAttached = false;
         el.removeEventListener('wheel', onNativeWheel);
-        if (zoomHintTimerRef.current !== null) {
-          window.clearTimeout(zoomHintTimerRef.current);
-        }
+      };
+
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.ctrlKey || e.metaKey) attachWheel();
+      };
+
+      const onKeyUp = (e: KeyboardEvent) => {
+        if (!e.ctrlKey && !e.metaKey) detachWheel();
+      };
+
+      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('keyup', onKeyUp);
+      window.addEventListener('blur', detachWheel);
+
+      return () => {
+        detachWheel();
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', onKeyUp);
+        window.removeEventListener('blur', detachWheel);
         if (panRafRef.current !== null) {
           window.cancelAnimationFrame(panRafRef.current);
           panRafRef.current = null;
@@ -501,11 +513,6 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
             setIsPanning(false);
           }}
         >
-          {showZoomHint && (
-            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-full bg-[#141416]/90 backdrop-blur-md border border-white/[0.12] text-[10px] font-mono text-zinc-300 shadow-lg">
-              Hold ⌘ / Ctrl + scroll to zoom map
-            </div>
-          )}
           <canvas
             ref={canvasRef}
             className="absolute inset-0 block"

@@ -221,6 +221,8 @@ input[type="range"].tw-slider::-moz-range-thumb {
 
 .tw-frame-sheen {
   position: relative;
+  overflow: hidden;
+  border-radius: 1rem;
 }
 
 .tw-frame-sheen::after {

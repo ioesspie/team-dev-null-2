@@ -48,10 +48,6 @@ function clamp01(v: number) {
   return Math.max(0, Math.min(1, v));
 }
 
-function easeOutCubic(t: number) {
-  return 1 - Math.pow(1 - t, 3);
-}
-
 /**
  * Glowing teal-to-coral scroll progress beam fixed directly beneath the 44px TopBar.
  */
@@ -162,14 +158,12 @@ const ACCENT_GLOW: Record<'emerald' | 'orange' | 'cyan', string> = {
 };
 
 /**
- * Adobe Photoshop-style 3D perspective stage for interactive workspace frames.
- * As the frame scrolls into the viewport, it smoothly tilts forward from 3D perspective
- * (rotateX + scale + translateY + luminous accent aura) and snaps crisp and flat when centered.
+ * Workspace stage wrapper with a clean one-time reveal and ambient accent glow.
+ * Stays completely flat (no scroll-linked 3D perspective tilting or compositor layer thrashing)
+ * so scrolling over interactive HTML5 canvas grids remains rock-solid and glitch-free.
  */
 export function ScrollStage({ children, accent = 'cyan', className = '' }: ScrollStageProps) {
   const outerRef = useRef<HTMLDivElement>(null);
-  const frameRef = useRef<HTMLDivElement>(null);
-  const glowRef = useRef<HTMLDivElement>(null);
   const [revealed, setRevealed] = useState(false);
 
   useEffect(() => {
@@ -186,76 +180,34 @@ export function ScrollStage({ children, accent = 'cyan', className = '' }: Scrol
       (entries) => {
         if (entries[0]?.isIntersecting) {
           setRevealed(true);
+          io.disconnect();
         }
       },
-      { threshold: 0.14 },
+      { threshold: 0.08 },
     );
     io.observe(outer);
 
-    const unsubscribe = subscribeScroll(() => {
-      const el = outerRef.current;
-      const frame = frameRef.current;
-      const glow = glowRef.current;
-      if (!el || !frame) return;
-
-      const rect = el.getBoundingClientRect();
-      const vh = window.innerHeight || 800;
-
-      // Progress 0 when top of frame is near bottom of viewport -> 1 when top reaches 18% from top
-      const rawEnter = (vh * 0.96 - rect.top) / (vh * 0.78);
-      const enter = easeOutCubic(clamp01(rawEnter));
-
-      // Subtle exit depth when scrolled far past the top
-      const rawExit = (-rect.top - rect.height * 0.35) / (vh * 0.7);
-      const exit = clamp01(rawExit);
-
-      const rotateX = (1 - enter) * 11 - exit * 4;
-      const scale = 0.92 + enter * 0.08 - exit * 0.035;
-      const translateY = (1 - enter) * 56;
-      const opacity = 0.35 + enter * 0.65 - exit * 0.25;
-
-      // When settled flat in view, drop the 3D compositor layer completely so interactive
-      // HTML5 canvases inside (Live Ops / Business Ads) pan & drag at native 60/120fps!
-      if (enter >= 0.995 && exit <= 0.005) {
-        frame.style.transform = 'none';
-        frame.style.opacity = '1';
-        frame.style.willChange = 'auto';
-      } else {
-        frame.style.willChange = 'transform';
-        frame.style.transform = `perspective(1400px) translate3d(0, ${translateY.toFixed(1)}px, 0) rotateX(${rotateX.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
-        frame.style.opacity = `${clamp01(opacity).toFixed(3)}`;
-      }
-
-      if (glow) {
-        // Glow peaks right as the frame locks into place
-        const peak = Math.sin(enter * Math.PI * 0.85) * (1 - exit * 0.8);
-        glow.style.opacity = `${clamp01(peak).toFixed(3)}`;
-      }
-    });
-
     return () => {
       io.disconnect();
-      unsubscribe();
     };
   }, []);
 
   return (
     <div ref={outerRef} className={`relative ${className}`}>
-      {/* Dynamic luminous aura behind frame (pure radial gradient -> zero blur GPU cost) */}
+      {/* Subtle ambient accent aura behind frame */}
       <div
-        ref={glowRef}
-        className="pointer-events-none absolute -inset-10 rounded-3xl will-change-[opacity]"
+        className="pointer-events-none absolute -inset-10 rounded-3xl transition-opacity duration-700"
         style={{
           background: `radial-gradient(60% 55% at 50% 45%, ${ACCENT_GLOW[accent]} 0%, transparent 72%)`,
-          opacity: 0,
+          opacity: revealed ? 0.55 : 0,
         }}
         aria-hidden="true"
       />
 
       <div
-        ref={frameRef}
         data-revealed={revealed}
-        className="tw-frame-sheen relative origin-top"
+        className="tw-frame-sheen relative transition-opacity duration-500 ease-out"
+        style={{ opacity: revealed ? 1 : 0.25 }}
       >
         {children}
       </div>
