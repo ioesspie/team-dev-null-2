@@ -25,24 +25,17 @@ export function SimulatorView({ onJumpToLiveOps }: SimulatorViewProps) {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'offline'>('loading');
   const [isInteractive, setIsInteractive] = useState(false);
 
-  // Release iframe interaction on Escape or clicking outside so page scroll never gets trapped
+  // Only release iframe interaction when the user explicitly clicks "Unlock Page Scroll (Esc)" or presses Escape
   useEffect(() => {
     if (!isInteractive) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setIsInteractive(false);
     };
-    const onPointerDown = (e: PointerEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
-        setIsInteractive(false);
-      }
-    };
 
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('pointerdown', onPointerDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('pointerdown', onPointerDown);
     };
   }, [isInteractive]);
 
@@ -68,7 +61,12 @@ export function SimulatorView({ onJumpToLiveOps }: SimulatorViewProps) {
   };
 
   return (
-    <div ref={wrapperRef} className="flex flex-1 flex-col min-h-0 bg-[#0C0C0E] overflow-hidden">
+    <div
+      ref={wrapperRef}
+      className={`flex flex-1 flex-col min-h-0 bg-[#0C0C0E] overflow-hidden transition-shadow ${
+        isInteractive ? 'ring-1 ring-inset ring-cyan-400/50' : ''
+      }`}
+    >
       {/* Slim Non-Intrusive Utility Strip */}
       <div className="h-[34px] shrink-0 bg-[#141416] border-b border-white/[0.08] px-3.5 flex items-center justify-between gap-3 text-[11px]">
         <div className="flex items-center gap-2 min-w-0">
@@ -79,10 +77,8 @@ export function SimulatorView({ onJumpToLiveOps }: SimulatorViewProps) {
           </span>
           <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
           <span className="font-medium text-zinc-200 whitespace-nowrap">
-            HACKSTAGE Rust CAD & Crowd Simulator
+            TideBuilder
           </span>
-          <span className="text-white/15">|</span>
-          <span className="font-mono text-[10px] text-zinc-500 truncate">{simulatorUrl}</span>
           <span
             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono uppercase ${
               status === 'loaded'
@@ -178,15 +174,20 @@ export function SimulatorView({ onJumpToLiveOps }: SimulatorViewProps) {
           allow="clipboard-read; clipboard-write"
         />
 
-        {/* Click-to-interact overlay so wheel scrolling passes through smoothly to the main page */}
+        {/* Press-to-Enable overlay: blocks all iframe hover/wheel/drag until clicked so page scrolling stays 100% smooth */}
         {status !== 'offline' && !isInteractive && (
           <div
             onClick={() => setIsInteractive(true)}
-            className="absolute inset-0 z-10 cursor-pointer flex items-end justify-center pb-5 bg-transparent hover:bg-black/10 transition-colors group"
+            className="absolute inset-0 z-10 cursor-pointer flex items-center justify-center bg-black/25 hover:bg-black/15 backdrop-blur-[1px] transition-all group"
           >
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#141416]/90 backdrop-blur-md border border-white/[0.14] group-hover:border-cyan-400/50 text-[11px] font-mono text-zinc-200 shadow-xl transition-colors">
-              <MousePointerClick className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Click to interact with Simulator · Scroll passes through</span>
+            <div className="flex flex-col items-center gap-1.5 px-5 py-3 rounded-2xl bg-[#141416]/95 backdrop-blur-md border border-white/[0.16] group-hover:border-cyan-400/60 shadow-2xl transition-all group-hover:scale-[1.02]">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-white">
+                <MousePointerClick className="w-4 h-4 text-cyan-400" />
+                <span>Press to Enable Simulator</span>
+              </div>
+              <span className="text-[10px] font-mono text-zinc-400">
+                Click to pan, pinch-zoom &amp; place · Website scroll stays free
+              </span>
             </div>
           </div>
         )}

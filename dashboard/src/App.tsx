@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeftRight, Cpu, FileDown, Radio, RefreshCw, TrendingUp } from 'lucide-react';
+import { AlertTriangle, Cpu, FileDown, Radio, RefreshCw, TrendingUp } from 'lucide-react';
 import {
   ParallaxBackdrop,
   RevealHeader,
@@ -421,39 +421,6 @@ export default function App() {
           </div>
         </div>
       )}
-
-      {/* Always-visible Floating Quick-Switch Pill for effortless cycling between Simulator & Live Ops */}
-      <div className="fixed bottom-5 right-5 z-40 flex items-center gap-1.5">
-        {activeView === 'simulator' ? (
-          <button
-            type="button"
-            onClick={() => {
-              if (data.dataMode !== 'live') {
-                data.setDataMode('live');
-              }
-              data.restoreFromSimulator();
-              handleNavigate('live-ops');
-            }}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#141416]/95 hover:bg-[#1C1C20] backdrop-blur-md border border-emerald-400/45 text-xs font-medium text-emerald-200 shadow-2xl transition-all cursor-pointer"
-            title="Switch to LIVE mode and jump to Live Ops heatmap, alerts & emergency routing"
-          >
-            <Radio className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Jump to Live Ops</span>
-            <ArrowLeftRight className="w-3 h-3 text-emerald-400/70" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => handleNavigate('simulator')}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#141416]/95 hover:bg-[#1C1C20] backdrop-blur-md border border-cyan-400/45 text-xs font-medium text-cyan-200 shadow-2xl transition-all cursor-pointer"
-            title="Jump to CAD Simulator to edit layout or control simulation"
-          >
-            <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Jump to Simulator</span>
-            <ArrowLeftRight className="w-3 h-3 text-cyan-400/70" />
-          </button>
-        )}
-      </div>
     </div>
   );
 }
