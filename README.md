@@ -145,3 +145,13 @@ HACKSTAGE/
 - Cornea Radu - Andrei
 - Cristea Adrian Alexandru
 - Matei David - Dumitru
+
+---
+
+## Realism update (spawn points, attraction lines, custom attractions, medic fixes)
+
+- **Spawn Points** (GATES → Spawn Point, hotkey `E`): click to place where people arrive. Set *Arrivals at peak* (people/s) in the inspector. Once any spawn point exists, people arrive only there (split by rate) instead of along the land edges. With no Exit gate, people leave through the spawn points.
+- **Attraction capacity & lines**: every fun spot / ad spot has a *Capacity* (people served at once; defaults: Ferris 24, Arcade 12, Food 8, Chill 30, Ad 10). Extra visitors wait in a 2-wide snaking line, only people inside get the fun, impatient people give up, and longer lines make the attraction less wanted (very long lines close). Live labels in SIM show `inside/capacity · in line · ~wait`.
+- **Stage crowding**: stages past ~75% of their capacity become less attractive, so people spread to other stages.
+- **Custom attractions** (FUN → Custom Attraction, hotkey `X`): design name, type, capacity, ride time, size, fun level, pull and colour in the builder bar, click the map to place, and *Save design* to reuse it later.
+- **Medic fixes**: medics now route back to first-aid posts with a full-map flow field (no more getting pinned against fences), can pass VIP fences, pick the nearest *reachable* post, give up on unreachable patients and retry later, and treat on the spot as a last resort instead of freezing.

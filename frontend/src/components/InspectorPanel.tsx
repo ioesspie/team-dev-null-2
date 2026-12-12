@@ -14,6 +14,7 @@ import {
 import { simClient } from '../services/simClient';
 import { useFestivalStore } from '../store/useFestivalStore';
 import { CadSlider, CadStepper } from './CadControls';
+import { defaultAttractionCapacity } from '../utils/attractions';
 
 const radToDeg = (rad: number): number => {
   let d = Math.round(((rad * 180) / Math.PI) % 360);
@@ -218,13 +219,17 @@ export function InspectorPanel() {
                   : guard
                     ? 'Guard'
                     : adSpot
-                      ? 'Advertised Spot'
+                      ? adSpot.kind && adSpot.kind !== 'ad'
+                        ? 'Attraction'
+                        : 'Advertised Spot'
                       : gate
                         ? gate.kind === 'vip_entrance'
                           ? 'VIP Queue'
                           : gate.kind === 'exit'
                             ? 'Exit'
-                            : 'Queue'
+                            : gate.kind === 'spawn'
+                              ? 'Spawn Point'
+                              : 'Queue'
                         : road
                           ? 'Road / Walkway'
                           : fence?.kind === 'vip_queue'
@@ -745,7 +750,7 @@ export function InspectorPanel() {
                   value={adSpot.kind ?? 'ad'}
                   onChange={(e) =>
                     updateAdSpot(adSpot.id, {
-                      kind: e.target.value as 'ad' | 'ferris' | 'arcade' | 'food' | 'chill',
+                      kind: e.target.value as 'ad' | 'ferris' | 'arcade' | 'food' | 'chill' | 'custom',
                     })
                   }
                   className={inputClass}
@@ -755,8 +760,43 @@ export function InspectorPanel() {
                   <option value="arcade">Arcade / Games</option>
                   <option value="food">Food & Drinks Court</option>
                   <option value="chill">Chill Lounge</option>
+                  <option value="custom">Custom Attraction</option>
                 </select>
               </label>
+              {adSpot.kind === 'custom' && (
+                <div className="grid grid-cols-3 gap-1.5">
+                  <label className="block col-span-2">
+                    <span className="text-[#9e9e9e] text-[11px]">Custom Type</span>
+                    <input
+                      value={adSpot.custom_type ?? ''}
+                      placeholder="e.g. Bungee Jump"
+                      onChange={(e) => updateAdSpot(adSpot.id, { custom_type: e.target.value })}
+                      className={inputClass}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[#9e9e9e] text-[11px]">Colour</span>
+                    <input
+                      type="color"
+                      value={adSpot.color || '#f97316'}
+                      onChange={(e) => updateAdSpot(adSpot.id, { color: e.target.value })}
+                      className="mt-1 w-full h-[26px] rounded-sm bg-[#141416] border border-[#3a3a42]"
+                    />
+                  </label>
+                </div>
+              )}
+              <CadStepper
+                label="Capacity (people served at once)"
+                value={adSpot.capacity && adSpot.capacity > 0 ? adSpot.capacity : defaultAttractionCapacity(adSpot.kind)}
+                min={1}
+                max={500}
+                unit="ppl"
+                onChange={(capacity) => updateAdSpot(adSpot.id, { capacity: Math.max(1, Math.round(capacity)) })}
+              />
+              <p className="text-[10px] text-[#7c7c82] leading-relaxed -mt-1">
+                Extra visitors wait in line. Longer lines make the attraction less wanted, and impatient people give up.
+                Throughput ≈ {Math.round(((adSpot.capacity && adSpot.capacity > 0 ? adSpot.capacity : defaultAttractionCapacity(adSpot.kind)) / Math.max(1, adSpot.dwell_seconds)) * 60)} people/min.
+              </p>
               <CadSlider
                 label="Attraction Radius"
                 displayValue={`${adSpot.radius}m`}
@@ -776,11 +816,11 @@ export function InspectorPanel() {
                 onChange={(pull_strength) => updateAdSpot(adSpot.id, { pull_strength })}
               />
               <CadSlider
-                label="Dwell Time"
+                label="Ride / Visit Time"
                 displayValue={`${adSpot.dwell_seconds}s`}
                 value={adSpot.dwell_seconds}
                 min={1}
-                max={25}
+                max={120}
                 step={1}
                 onChange={(dwell_seconds) => updateAdSpot(adSpot.id, { dwell_seconds })}
               />
@@ -874,6 +914,24 @@ export function InspectorPanel() {
                   step={5}
                   onChange={(spawn_rate) => updateGate(gate.id, { spawn_rate })}
                 />
+              )}
+              {gate.kind === 'spawn' && (
+                <>
+                  <CadSlider
+                    label="Arrivals at peak"
+                    displayValue={`${gate.spawn_rate} people/s`}
+                    value={gate.spawn_rate}
+                    min={1}
+                    max={80}
+                    step={1}
+                    onChange={(spawn_rate) => updateGate(gate.id, { spawn_rate })}
+                  />
+                  <p className="text-[10px] text-[#7c7c82] leading-relaxed -mt-1">
+                    Once any spawn point exists, people arrive only at spawn points (split by their rates) instead of
+                    along the land edges. Width sets how spread out the arrivals are. With no Exit, people leave
+                    through the spawn points.
+                  </p>
+                </>
               )}
               {gate.kind === 'queue' && (
                 <CadSlider

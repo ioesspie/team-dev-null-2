@@ -3,6 +3,7 @@ import type {
   AdSpot,
   AppMode,
   ColorMode,
+  CustomAttractionTemplate,
   EditorTool,
   Fence,
   FestivalLayout,
@@ -24,6 +25,38 @@ import {
   pointOverlapsOtherObjects,
   stageFitsInLand,
 } from '../utils/geometry';
+
+const CUSTOM_TEMPLATES_KEY = 'tidewatch.customAttractions.v1';
+
+export const DEFAULT_CUSTOM_ATTRACTION: CustomAttractionTemplate = {
+  name: 'Bungee Jump',
+  custom_type: 'Thrill Ride',
+  capacity: 4,
+  dwell_seconds: 20,
+  radius: 16,
+  pull_strength: 0.8,
+  fun: 0.09,
+  color: '#f97316',
+};
+
+function loadCustomTemplates(): CustomAttractionTemplate[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_TEMPLATES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomTemplates(list: CustomAttractionTemplate[]) {
+  try {
+    localStorage.setItem(CUSTOM_TEMPLATES_KEY, JSON.stringify(list));
+  } catch {
+    /* storage full or blocked: templates just won't persist */
+  }
+}
 
 function deepClone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v));
@@ -92,6 +125,14 @@ interface FestivalState {
   connected: boolean;
   telemetry: TelemetrySnapshot | null;
   saveStatus: 'saved' | 'saving';
+
+  /** Attraction currently being designed / placed with the Custom Attraction tool */
+  customDraft: CustomAttractionTemplate;
+  /** Saved custom attraction designs (persisted in the browser) */
+  customTemplates: CustomAttractionTemplate[];
+  setCustomDraft: (patch: Partial<CustomAttractionTemplate>) => void;
+  saveCustomTemplate: () => void;
+  deleteCustomTemplate: (name: string) => void;
 
   setPage: (page: 'landing' | 'workspace') => void;
   setProjectName: (name: string) => void;
@@ -235,6 +276,24 @@ export const useFestivalStore = create<FestivalState>((set) => ({
   connected: false,
   telemetry: null,
   saveStatus: 'saved',
+
+  customDraft: { ...DEFAULT_CUSTOM_ATTRACTION },
+  customTemplates: loadCustomTemplates(),
+  setCustomDraft: (patch) => set((state) => ({ customDraft: { ...state.customDraft, ...patch } })),
+  saveCustomTemplate: () =>
+    set((state) => {
+      const name = state.customDraft.name.trim() || 'Custom Attraction';
+      const tpl = { ...state.customDraft, name };
+      const list = [...state.customTemplates.filter((t) => t.name !== name), tpl];
+      saveCustomTemplates(list);
+      return { customTemplates: list, customDraft: tpl };
+    }),
+  deleteCustomTemplate: (name) =>
+    set((state) => {
+      const list = state.customTemplates.filter((t) => t.name !== name);
+      saveCustomTemplates(list);
+      return { customTemplates: list };
+    }),
 
   setPage: (page) => set({ page }),
   setProjectName: (projectName) => set({ projectName }),

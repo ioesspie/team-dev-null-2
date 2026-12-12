@@ -175,6 +175,34 @@ pub enum AdSpotKind {
     Arcade,
     Food,
     Chill,
+    /// User-defined attraction (name, capacity, ride time, colour set in the editor)
+    Custom,
+}
+
+impl AdSpotKind {
+    /// Realistic default number of people served at the same time.
+    pub fn default_capacity(self) -> u32 {
+        match self {
+            Self::Ad => 10,
+            Self::Ferris => 24,
+            Self::Arcade => 12,
+            Self::Food => 8,
+            Self::Chill => 30,
+            Self::Custom => 12,
+        }
+    }
+
+    /// Default enjoyment gained per second while being served.
+    pub fn default_fun(self) -> f32 {
+        match self {
+            Self::Ferris => 0.075,
+            Self::Arcade => 0.065,
+            Self::Food => 0.055,
+            Self::Chill => 0.060,
+            Self::Custom => 0.065,
+            Self::Ad => 0.032,
+        }
+    }
 }
 
 impl Default for AdSpotKind {
@@ -202,6 +230,36 @@ pub struct AdSpot {
     pub dwell_seconds: f32,
     #[serde(default = "default_true")]
     pub active: bool,
+    /// People served at the same time (0 = realistic default for the kind)
+    #[serde(default)]
+    pub capacity: u32,
+    /// Custom attraction type label shown in the editor (e.g. "Bungee Jump")
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub custom_type: String,
+    /// Optional display colour (#rrggbb) for custom attractions
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// Enjoyment gained per second while being served (0 = default for the kind)
+    #[serde(default)]
+    pub fun: f32,
+}
+
+impl AdSpot {
+    pub fn effective_capacity(&self) -> usize {
+        if self.capacity > 0 {
+            self.capacity as usize
+        } else {
+            self.kind.default_capacity() as usize
+        }
+    }
+
+    pub fn effective_fun(&self) -> f32 {
+        if self.fun > 0.0 {
+            self.fun
+        } else {
+            self.kind.default_fun()
+        }
+    }
 }
 
 fn default_ad_radius() -> f32 {
@@ -223,6 +281,8 @@ pub enum GateKind {
     VipEntrance,
     Exit,
     Queue,
+    /// Spawn point: where attendees arrive on the map (spawn_rate = people/sec at peak)
+    Spawn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -538,6 +598,10 @@ impl FestivalLayout {
                 pull_strength: 0.75,
                 dwell_seconds: 10.0,
                 active: false,
+                capacity: 0,
+                custom_type: String::new(),
+                color: String::new(),
+                fun: 0.0,
             }],
             gates: vec![
                 Gate {
@@ -587,6 +651,15 @@ pub struct EntityCount {
     pub id: String,
     pub name: String,
     pub count: usize,
+    /// Attractions: people waiting in line (not yet being served)
+    #[serde(default)]
+    pub queued: usize,
+    /// Attractions/stages: capacity
+    #[serde(default)]
+    pub capacity: usize,
+    /// Attractions: estimated wait in seconds for someone joining the line now
+    #[serde(default)]
+    pub wait_sec: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

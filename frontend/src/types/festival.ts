@@ -53,7 +53,7 @@ export interface Guard {
   role?: GuardRole;
 }
 
-export type AdSpotKind = 'ad' | 'ferris' | 'arcade' | 'food' | 'chill';
+export type AdSpotKind = 'ad' | 'ferris' | 'arcade' | 'food' | 'chill' | 'custom';
 
 export interface AdSpot {
   id: string;
@@ -66,9 +66,29 @@ export interface AdSpot {
   pull_strength: number;
   dwell_seconds: number;
   active: boolean;
+  /** People served at the same time (0 / missing = realistic default for the kind) */
+  capacity?: number;
+  /** Custom attraction type label, e.g. "Bungee Jump" */
+  custom_type?: string;
+  /** Display colour (#rrggbb) for custom attractions */
+  color?: string;
+  /** Enjoyment gained per second while being served (0 / missing = default) */
+  fun?: number;
 }
 
-export type GateKind = 'entrance' | 'vip_entrance' | 'exit' | 'queue';
+/** A reusable attraction design built in the editor (placed with the Custom Attraction tool). */
+export interface CustomAttractionTemplate {
+  name: string;
+  custom_type: string;
+  capacity: number;
+  dwell_seconds: number;
+  radius: number;
+  pull_strength: number;
+  fun: number;
+  color: string;
+}
+
+export type GateKind = 'entrance' | 'vip_entrance' | 'exit' | 'queue' | 'spawn';
 
 export interface Gate {
   id: string;
@@ -147,6 +167,11 @@ export interface EntityCount {
   id: string;
   name: string;
   count: number;
+  /** Attractions: people waiting in line */
+  queued?: number;
+  capacity?: number;
+  /** Attractions: estimated wait (s) for someone joining now */
+  wait_sec?: number;
 }
 
 export interface TelemetrySnapshot {
@@ -227,6 +252,8 @@ export type EditorTool =
   | 'fun_arcade'
   | 'fun_food'
   | 'fun_chill'
+  | 'fun_custom'
+  | 'gate_spawn'
   | 'gate_entrance'
   | 'gate_vip'
   | 'gate_exit'

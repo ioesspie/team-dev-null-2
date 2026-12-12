@@ -364,6 +364,12 @@ export default function App() {
         case 'q':
           store.setActiveTool('gate_queue');
           break;
+        case 'e':
+          store.setActiveTool('gate_spawn');
+          break;
+        case 'x':
+          store.setActiveTool('fun_custom');
+          break;
         case 'delete':
         case 'backspace':
           if (store.selectedEdge) {

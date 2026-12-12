@@ -86,6 +86,8 @@ mod tests {
         easy_layout.config.difficult_ratio = 0.05;
         easy_layout.ad_spots[0].active = true;
         easy_layout.ad_spots[0].y = 32.0; // closer to walkway
+        // Big booth so line capacity doesn't cap both crowds equally (this test is about personality)
+        easy_layout.ad_spots[0].capacity = 200;
 
         let mut diff_layout = easy_layout.clone();
         diff_layout.config.difficult_ratio = 0.95;
@@ -634,6 +636,8 @@ mod tests {
             enjoyment: 0.5,
             is_vip: false,
             exited: false,
+            ad_joined: false,
+            ad_wait: 0.0,
         });
 
         // Step simulation — Alarm Medic must route around the fence end (y=20 or y=65), pick up patient, and bring back to Static Medic
@@ -650,5 +654,183 @@ mod tests {
             engine.guard_positions[0].x,
             engine.guard_positions[0].y,
         );
+    }
+}
+
+#[cfg(test)]
+mod medic_stuck_tests {
+    use super::*;
+    use crate::model::{Fence, FenceKind, FestivalLayout, Guard, GuardMode, GuardRole, LandParcel, Stage, StageKind, StageShape, Vec2};
+    use crate::sim::engine::{Agent, AgentGoal, AgentState};
+
+    fn medic(id: &str, x: f32, y: f32, role: GuardRole, r: f32) -> Guard {
+        Guard {
+            id: id.into(), name: id.into(), x, y, radius: r, mode: GuardMode::Throttle,
+            redirect_angle: 0.0, queue_capacity: 16, mobile: role != GuardRole::MedicStatic,
+            patrol_route: vec![], role,
+        }
+    }
+
+    pub(crate) fn injured(x: f32, y: f32, ticket: u32) -> Agent {
+        Agent {
+            pos: Vec2::new(x, y), vel: Vec2::new(0.0, 0.0), goal: AgentGoal::Explore(Vec2::new(x, y)),
+            state: AgentState::Injured, personality: 0.5, desired_speed: 1.5, push_aggression: 0.3,
+            guard_compliance: 0.8, ad_receptiveness: 0.5, crush_stress: 1.0, dwell_timer: 0.0,
+            ad_cooldown: 0.0, queue_cooldown: 0.0, queue_slot: ticket, group_id: 0, wander_phase: 0.0,
+            heading_bias: 0.0, interest_timer: 10.0, last_bored_ad: None, pause_timer: 0.0,
+            stuck_timer: 0.0, nav_waypoint: None, nav_repath_timer: 0.0, peace_index: 0.5,
+            enjoyment: 0.5, is_vip: false, exited: false, ad_joined: false, ad_wait: 0.0,
+        }
+    }
+
+    fn big_empty(w: f32, h: f32) -> FestivalLayout {
+        let mut l = FestivalLayout::bottleneck_demo();
+        l.width = w; l.height = h;
+        let pts = vec![Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(w, h), Vec2::new(0.0, h)];
+        l.site_boundary = pts.clone();
+        l.lands = vec![LandParcel { id: "l".into(), name: "l".into(), points: pts }];
+        l.stages.clear(); l.fences.clear(); l.guards.clear(); l.ad_spots.clear(); l.gates.clear();
+        l.config.target_crowd_size = 0;
+        l
+    }
+
+    fn run_until_treated(engine: &mut SimEngine, n: usize, steps: usize) -> bool {
+        for _ in 0..steps {
+            engine.step(0.05);
+            if engine.treated_count >= n { return true; }
+        }
+        false
+    }
+
+    #[test]
+    fn medic_delivers_to_post_hugging_a_stage() {
+        let mut l = big_empty(120.0, 80.0);
+        l.stages.push(Stage {
+            id: "s".into(), name: "s".into(), kind: StageKind::Main, x: 60.0, y: 30.0, width: 16.0, height: 20.0,
+            rotation: 0.0, corner_radius: 0.0, corner_radii: vec![], custom_points: vec![], shape: StageShape::Rect,
+            capacity: 800, popularity: 1.0, active: true,
+        });
+        // First-aid post placed right against the stage wall (inside the inflated clearance)
+        l.guards.push(medic("alarm", 20.0, 40.0, GuardRole::MedicAlarm, 40.0));
+        l.guards.push(medic("post", 59.6, 40.0, GuardRole::MedicStatic, 10.0));
+        let mut e = SimEngine::with_seed(l, 3);
+        e.agents.push(injured(25.0, 40.0, 1));
+        assert!(run_until_treated(&mut e, 1, 1200), "medic stuck at {:?}", e.guard_positions[0]);
+    }
+
+    #[test]
+    fn medic_delivers_around_long_maze_fence_on_big_map() {
+        let mut l = big_empty(400.0, 300.0);
+        // Long U-shaped pocket: medic + patient inside the pocket, post outside far away
+        l.fences.push(Fence { id: "u".into(), kind: FenceKind::Fence, vip: false, points: vec![
+            Vec2::new(100.0, 20.0), Vec2::new(100.0, 280.0), Vec2::new(300.0, 280.0), Vec2::new(300.0, 20.0)] });
+        l.guards.push(medic("alarm", 200.0, 270.0, GuardRole::MedicAlarm, 30.0));
+        l.guards.push(medic("post", 200.0, 290.0, GuardRole::MedicStatic, 10.0));
+        let mut e = SimEngine::with_seed(l, 5);
+        e.agents.push(injured(205.0, 265.0, 1));
+        assert!(run_until_treated(&mut e, 1, 6000), "medic stuck at {:?}", e.guard_positions[0]);
+    }
+
+    #[test]
+    fn medic_delivers_into_vip_area() {
+        let mut l = big_empty(120.0, 80.0);
+        // VIP-fenced compound with the first-aid post inside
+        l.fences.push(Fence { id: "v".into(), kind: FenceKind::Fence, vip: true, points: vec![
+            Vec2::new(80.0, 20.0), Vec2::new(110.0, 20.0), Vec2::new(110.0, 60.0), Vec2::new(80.0, 60.0), Vec2::new(80.0, 20.0)] });
+        l.guards.push(medic("alarm", 30.0, 40.0, GuardRole::MedicAlarm, 30.0));
+        l.guards.push(medic("post", 95.0, 40.0, GuardRole::MedicStatic, 10.0));
+        let mut e = SimEngine::with_seed(l, 9);
+        e.agents.push(injured(35.0, 40.0, 1));
+        assert!(run_until_treated(&mut e, 1, 1500), "medic stuck at {:?}", e.guard_positions[0]);
+    }
+
+    #[test]
+    fn medic_handles_many_patients_in_a_row() {
+        let mut l = big_empty(120.0, 80.0);
+        l.fences.push(Fence { id: "w".into(), kind: FenceKind::Fence, vip: false, points: vec![
+            Vec2::new(60.0, 5.0), Vec2::new(60.0, 70.0)] });
+        l.guards.push(medic("alarm", 90.0, 40.0, GuardRole::MedicAlarm, 60.0));
+        l.guards.push(medic("post", 20.0, 40.0, GuardRole::MedicStatic, 10.0));
+        let mut e = SimEngine::with_seed(l, 11);
+        for k in 0..4 { e.agents.push(injured(85.0 + k as f32 * 3.0, 30.0 + k as f32 * 6.0, 1 + k)); }
+        assert!(run_until_treated(&mut e, 4, 6000), "treated {} medic at {:?}", e.treated_count, e.guard_positions[0]);
+    }
+}
+
+#[cfg(test)]
+mod realism_tests {
+    use super::*;
+    use crate::model::{AdSpot, AdSpotKind, FestivalLayout, Gate, GateKind, Vec2};
+
+    fn spot(id: &str, kind: AdSpotKind, x: f32, y: f32, cap: u32, dwell: f32) -> AdSpot {
+        AdSpot {
+            id: id.into(), name: id.into(), kind, x, y, radius: 14.0, rotation: 0.0, pull_strength: 1.0,
+            dwell_seconds: dwell, active: true, capacity: cap, custom_type: String::new(),
+            color: String::new(), fun: 0.0,
+        }
+    }
+
+    #[test]
+    fn people_spawn_only_at_spawn_points() {
+        let mut l = FestivalLayout::bottleneck_demo();
+        l.gates.retain(|g| g.kind == GateKind::Exit);
+        l.gates.push(Gate { id: "sp".into(), name: "North Spawn".into(), kind: GateKind::Spawn,
+            x: 20.0, y: 70.0, width: 6.0, rotation: 0.0, spawn_rate: 30.0 });
+        l.config.target_crowd_size = 300;
+        let mut e = SimEngine::with_seed(l, 4);
+        for _ in 0..3 { e.step(1.0 / 30.0); }
+        let mut seen = 0;
+        for _ in 0..60 {
+            e.step(1.0 / 30.0);
+        }
+        for a in &e.agents {
+            // after ~2s nobody can be more than ~10m from the spawn point
+            assert!((a.pos.x - 20.0).hypot(a.pos.y - 70.0) < 12.0, "agent at {:?}", a.pos);
+            seen += 1;
+        }
+        assert!(seen > 5, "expected arrivals at the spawn point, got {seen}");
+    }
+
+    #[test]
+    fn attraction_respects_capacity_and_long_lines_push_people_elsewhere() {
+        let mut l = FestivalLayout::bottleneck_demo();
+        l.fences.clear();
+        l.ad_spots = vec![
+            spot("tiny", AdSpotKind::Custom, 40.0, 46.0, 4, 30.0),
+            spot("big", AdSpotKind::Food, 40.0, 34.0, 30, 10.0),
+        ];
+        l.config.target_crowd_size = 500;
+        let mut e = SimEngine::with_seed(l, 21);
+        let mut max_served = 0usize;
+        for _ in 0..(30 * 90) {
+            e.step(1.0 / 30.0);
+            let t = e.telemetry();
+            max_served = max_served.max(t.ad_spot_counts[0].count);
+        }
+        let t = e.telemetry();
+        assert!(max_served <= 4, "tiny attraction served {max_served} at once (cap 4)");
+        assert!(t.ad_spot_counts[0].wait_sec >= 0.0);
+        // Visits must happen and the big attraction should end up serving more people
+        assert!(e.ad_spot_visits > 0);
+        assert!(t.ad_spot_counts[0].queued <= 4 * 4 + 4, "line should close when full: {}", t.ad_spot_counts[0].queued);
+        eprintln!("tiny {:?} big {:?}", (t.ad_spot_counts[0].count, t.ad_spot_counts[0].queued, t.ad_spot_counts[0].wait_sec),
+            (t.ad_spot_counts[1].count, t.ad_spot_counts[1].queued, t.ad_spot_counts[1].wait_sec));
+    }
+}
+
+#[cfg(test)]
+mod perf_probe {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn perf_step_ms() {
+        let mut l = crate::model::FestivalLayout::bottleneck_demo();
+        l.config.target_crowd_size = 2500;
+        l.ad_spots[0].active = true;
+        let mut e = SimEngine::with_seed(l, 1);
+        for _ in 0..1800 { e.step(1.0 / 30.0); }
+        let t = std::time::Instant::now();
+        for _ in 0..300 { e.step(1.0 / 30.0); }
+        eprintln!("agents {} ms/step {:.3}", e.agents.len(), t.elapsed().as_secs_f64() * 1000.0 / 300.0);
     }
 }

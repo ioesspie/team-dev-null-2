@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Compass, Cross, HeartPulse, Shield, Siren } from 'lucide-react';
+import { Compass, Cross, HeartPulse, Save, Shield, Siren, Sparkles, Trash2 } from 'lucide-react';
 import { simClient } from '../services/simClient';
+import { defaultAttractionCapacity } from '../utils/attractions';
 import { useFestivalStore } from '../store/useFestivalStore';
 import type { FestivalLayout, Vec2 } from '../types/festival';
 import {
@@ -601,6 +602,13 @@ function hitTest(layout: FestivalLayout, pt: Vec2, edgeTol: number): string | nu
   return null;
 }
 
+function hexToRgba(hex: string | undefined, alpha: number, fallback = '249, 115, 22'): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec((hex ?? '').trim());
+  if (!m) return `rgba(${fallback}, ${alpha})`;
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
 function findEndpointSnap(layout: FestivalLayout, pt: Vec2, tol: number): Vec2 | null {
   let best: Vec2 | null = null;
   let bestD = tol;
@@ -615,7 +623,7 @@ function findEndpointSnap(layout: FestivalLayout, pt: Vec2, tol: number): Vec2 |
   }
   // Also snap to both end posts of Queue & VIP Queue gates so fences connect seamlessly!
   for (const g of layout.gates) {
-    if (g.kind === 'exit') continue;
+    if (g.kind === 'exit' || g.kind === 'spawn') continue;
     const halfW = g.width / 2;
     const rot = g.rotation ?? 0;
     const dx = -Math.sin(rot) * halfW;
@@ -1441,7 +1449,17 @@ export function BlueprintCanvas() {
                 ? { fill: 'rgba(245, 158, 11, 0.08)', stroke: 'rgba(251, 191, 36, 0.55)', inner: 'rgba(251, 191, 36, 0.22)', coreFill: 'rgba(217, 119, 6, 0.28)', coreStroke: '#fbbf24', accent: '#fde68a', label: '#fde68a' }
                 : adKind === 'chill'
                   ? { fill: 'rgba(20, 184, 166, 0.08)', stroke: 'rgba(45, 212, 191, 0.55)', inner: 'rgba(45, 212, 191, 0.22)', coreFill: 'rgba(13, 148, 136, 0.28)', coreStroke: '#2dd4bf', accent: '#99f6e4', label: '#99f6e4' }
-                  : { fill: 'rgba(16, 185, 129, 0.065)', stroke: 'rgba(52, 211, 153, 0.55)', inner: 'rgba(52, 211, 153, 0.22)', coreFill: 'rgba(16, 185, 129, 0.22)', coreStroke: '#34d399', accent: '#6ee7b7', label: '#a7f3d0' };
+                  : adKind === 'custom'
+                    ? {
+                        fill: hexToRgba(ad.color, 0.08),
+                        stroke: hexToRgba(ad.color, 0.55),
+                        inner: hexToRgba(ad.color, 0.22),
+                        coreFill: hexToRgba(ad.color, 0.3),
+                        coreStroke: ad.color || '#f97316',
+                        accent: hexToRgba(ad.color, 0.95),
+                        label: ad.color || '#fdba74',
+                      }
+                    : { fill: 'rgba(16, 185, 129, 0.065)', stroke: 'rgba(52, 211, 153, 0.55)', inner: 'rgba(52, 211, 153, 0.22)', coreFill: 'rgba(16, 185, 129, 0.22)', coreStroke: '#34d399', accent: '#6ee7b7', label: '#a7f3d0' };
 
         if ((showZones && simLayers.zones) || mode === 'edit') {
           ctx.beginPath();
@@ -1530,6 +1548,27 @@ export function BlueprintCanvas() {
             ctx.lineTo(sx, coreR * 0.8);
             ctx.stroke();
           }
+        } else if (adKind === 'custom') {
+          // Custom attraction: 5-point star badge in the user's colour
+          ctx.beginPath();
+          ctx.arc(0, 0, coreR * 1.1, 0, Math.PI * 2);
+          ctx.fillStyle = ad.active ? palette.coreFill : 'rgba(63, 63, 70, 0.35)';
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : ad.active ? palette.coreStroke : '#71717a';
+          ctx.lineWidth = selected ? 2.2 : 1.6;
+          ctx.stroke();
+          ctx.beginPath();
+          for (let k = 0; k < 10; k++) {
+            const ang = -Math.PI / 2 + (Math.PI / 5) * k;
+            const rr = k % 2 === 0 ? coreR * 0.75 : coreR * 0.32;
+            const px = Math.cos(ang) * rr;
+            const py = Math.sin(ang) * rr;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.fillStyle = ad.active ? palette.accent : '#a1a1aa';
+          ctx.fill();
         } else if (adKind === 'chill') {
           // Chill Lounge: soft concentric lounge rings
           ctx.beginPath();
@@ -1612,6 +1651,27 @@ export function BlueprintCanvas() {
           cx,
           cy - coreR - 5,
         );
+        // Capacity & live line: "12/24 IN · 30 IN LINE · ~45s"
+        const cap = ad.capacity && ad.capacity > 0 ? ad.capacity : defaultAttractionCapacity(adKind);
+        const live = telemetry?.ad_spot_counts?.find((c) => c.id === ad.id);
+        ctx.font = '500 8.5px ui-monospace, monospace';
+        if (mode === 'simulate' && live) {
+          const q = live.queued ?? 0;
+          const wait = Math.round(live.wait_sec ?? 0);
+          ctx.fillStyle = q >= cap * 3 ? '#fca5a5' : q > 0 ? '#fde68a' : '#d4d4d8';
+          ctx.fillText(
+            `${live.count}/${cap} IN${q > 0 ? ` · ${q} IN LINE · ~${wait}s` : ''}`,
+            cx,
+            cy + coreR + 12,
+          );
+        } else {
+          ctx.fillStyle = '#a1a1aa';
+          ctx.fillText(
+            `${adKind === 'custom' && ad.custom_type ? `${ad.custom_type.toUpperCase()} · ` : ''}CAP ${cap} · ${Math.round(ad.dwell_seconds)}s`,
+            cx,
+            cy + coreR + 12,
+          );
+        }
         ctx.textAlign = 'start';
       }
 
@@ -2167,13 +2227,41 @@ export function BlueprintCanvas() {
         const halfH = Math.max(10, (g.width * scale) / 2);
         const isVipQ = g.kind === 'vip_entrance';
         const isExit = g.kind === 'exit';
-        const accent = isVipQ ? '#eab308' : isExit ? '#fb7185' : '#22c55e';
+        const isSpawn = g.kind === 'spawn';
+        const accent = isVipQ ? '#eab308' : isExit ? '#fb7185' : isSpawn ? '#38bdf8' : '#22c55e';
 
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(-rot);
 
-        if (isExit) {
+        if (isSpawn) {
+          // Spawn Point: arrival pad with inward arrows (people appear here)
+          const barW = Math.max(6, scale * 1.2);
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+          ctx.beginPath();
+          ctx.roundRect(-barW, -halfH, barW * 2, halfH * 2, 4);
+          ctx.fill();
+          ctx.setLineDash([3, 3]);
+          ctx.strokeStyle = selected ? '#ffffff' : accent;
+          ctx.lineWidth = selected ? 2 : 1.4;
+          ctx.stroke();
+          ctx.setLineDash([]);
+          for (const ay of [-halfH * 0.45, 0, halfH * 0.45]) {
+            ctx.beginPath();
+            ctx.moveTo(-barW + 2, ay);
+            ctx.lineTo(barW - 4, ay);
+            ctx.strokeStyle = selected ? '#ffffff' : '#7dd3fc';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(barW, ay);
+            ctx.lineTo(barW - 6, ay - 3.5);
+            ctx.lineTo(barW - 6, ay + 3.5);
+            ctx.closePath();
+            ctx.fillStyle = selected ? '#ffffff' : '#7dd3fc';
+            ctx.fill();
+          }
+        } else if (isExit) {
           // Open Off-Map Exit Portal with outward arrows
           const barW = Math.max(5, scale * 0.65);
           ctx.fillStyle = 'rgba(251, 113, 133, 0.14)';
@@ -2314,8 +2402,13 @@ export function BlueprintCanvas() {
             ? ` · ${gateEntries ?? 0} IN`
             : '';
         ctx.fillText(
-          (isVipQ ? `VIP QUEUE ${g.width}m` : isExit ? `EXIT ${g.width}m` : `QUEUE ${g.width}m`) +
-            gateCountSuffix,
+          (isVipQ
+            ? `VIP QUEUE ${g.width}m`
+            : isExit
+              ? `EXIT ${g.width}m`
+              : isSpawn
+                ? `${/spawn/i.test(g.name || '') ? g.name.toUpperCase() : `SPAWN · ${(g.name || '').toUpperCase()}`} · ${g.spawn_rate} p/s`
+                : `QUEUE ${g.width}m`) + gateCountSuffix,
           0,
           0,
         );
@@ -3527,6 +3620,8 @@ export function BlueprintCanvas() {
         activeTool === 'fun_arcade' ||
         activeTool === 'fun_food' ||
         activeTool === 'fun_chill' ||
+        activeTool === 'fun_custom' ||
+        activeTool === 'gate_spawn' ||
         activeTool === 'gate_entrance' ||
         activeTool === 'gate_vip' ||
         activeTool === 'gate_exit' ||
@@ -4779,9 +4874,29 @@ export function BlueprintCanvas() {
       case 'fun_ferris':
       case 'fun_arcade':
       case 'fun_food':
-      case 'fun_chill': {
+      case 'fun_chill':
+      case 'fun_custom': {
         if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout) || pointOverlapsOtherObjects(sitePt, store.layout)) {
           return;
+        }
+        if (store.activeTool === 'fun_custom') {
+          const d = store.customDraft;
+          store.addAdSpot({
+            id: uid('fun'),
+            name: d.name.trim() || 'Custom Attraction',
+            kind: 'custom',
+            custom_type: d.custom_type.trim(),
+            color: d.color,
+            x: sitePt.x,
+            y: sitePt.y,
+            radius: d.radius,
+            pull_strength: d.pull_strength,
+            dwell_seconds: d.dwell_seconds,
+            capacity: Math.max(1, Math.round(d.capacity)),
+            fun: d.fun,
+            active: true,
+          });
+          break;
         }
         const meta =
           store.activeTool === 'fun_ferris'
@@ -4802,6 +4917,7 @@ export function BlueprintCanvas() {
           radius: meta.radius,
           pull_strength: meta.pull,
           dwell_seconds: meta.dwell,
+          capacity: defaultAttractionCapacity(meta.kind),
           active: true,
         });
         break;
@@ -4839,6 +4955,27 @@ export function BlueprintCanvas() {
           appendFenceTargetRef.current = null;
           setDraftCount(0);
         }
+        break;
+      }
+      case 'gate_spawn': {
+        if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout)) {
+          return;
+        }
+        const fittedSpawn = fitGateAtPoint(sitePt.x, sitePt.y, 8, 0, store.layout, 1);
+        if (!fittedSpawn) {
+          return;
+        }
+        const spawnCount = store.layout.gates.filter((g) => g.kind === 'spawn').length;
+        store.addGate({
+          id: uid('spawn'),
+          name: `Spawn ${spawnCount + 1}`,
+          kind: 'spawn',
+          x: sitePt.x,
+          y: sitePt.y,
+          width: fittedSpawn.width,
+          rotation: 0,
+          spawn_rate: 15,
+        });
         break;
       }
       case 'gate_exit':
@@ -6273,6 +6410,9 @@ export function BlueprintCanvas() {
           </div>
         )}
 
+      {/* Custom Attraction Builder: design an attraction, then click the map to place it */}
+      {mode === 'edit' && activeTool === 'fun_custom' && <CustomAttractionBuilder />}
+
       {/* Medic Placement Variant Switcher Pill */}
       {mode === 'edit' &&
         !editingRouteGuardId &&
@@ -6483,6 +6623,153 @@ export function BlueprintCanvas() {
           ORTHO {orthoMode ? 'ON' : 'OFF'}
         </button>
       </div>
+    </div>
+  );
+}
+
+
+function CustomAttractionBuilder() {
+  const draft = useFestivalStore((st) => st.customDraft);
+  const templates = useFestivalStore((st) => st.customTemplates);
+  const setDraft = useFestivalStore((st) => st.setCustomDraft);
+  const saveTemplate = useFestivalStore((st) => st.saveCustomTemplate);
+  const deleteTemplate = useFestivalStore((st) => st.deleteCustomTemplate);
+  const field =
+    'w-full px-1.5 py-0.5 rounded-sm bg-[#141416] border border-[#3a3a42] text-[11px] text-white focus:outline-none focus:border-orange-400';
+  const num = (v: string, min: number, max: number, fallback: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  const throughput = (draft.capacity / Math.max(1, draft.dwell_seconds)) * 60;
+  return (
+    <div
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className="absolute top-2 left-1/2 -translate-x-1/2 z-20 w-[460px] rounded-md bg-[#1e1e22]/97 border border-orange-500/50 shadow-xl p-2 text-[10.5px] text-[#d4d4d8] space-y-1.5"
+    >
+      <div className="flex items-center justify-between">
+        <span className="flex items-center gap-1.5 text-[9.5px] font-mono uppercase tracking-wider text-orange-300">
+          <Sparkles className="w-3.5 h-3.5" /> Custom Attraction · click the map to place
+        </span>
+        <span className="text-[9.5px] font-mono text-[#8e8e93]">~{Math.round(throughput)} people/min</span>
+      </div>
+      <div className="grid grid-cols-4 gap-1.5">
+        <label className="col-span-2">
+          <span className="text-[9px] text-[#8e8e93]">Name</span>
+          <input className={field} value={draft.name} onChange={(e) => setDraft({ name: e.target.value })} />
+        </label>
+        <label className="col-span-1">
+          <span className="text-[9px] text-[#8e8e93]">Type</span>
+          <input
+            className={field}
+            value={draft.custom_type}
+            placeholder="Thrill Ride"
+            onChange={(e) => setDraft({ custom_type: e.target.value })}
+          />
+        </label>
+        <label className="col-span-1">
+          <span className="text-[9px] text-[#8e8e93]">Colour</span>
+          <input
+            type="color"
+            className="w-full h-[22px] rounded-sm bg-[#141416] border border-[#3a3a42]"
+            value={draft.color}
+            onChange={(e) => setDraft({ color: e.target.value })}
+          />
+        </label>
+        <label>
+          <span className="text-[9px] text-[#8e8e93]">Capacity (at once)</span>
+          <input
+            type="number"
+            min={1}
+            max={500}
+            className={field}
+            value={draft.capacity}
+            onChange={(e) => setDraft({ capacity: num(e.target.value, 1, 500, draft.capacity) })}
+          />
+        </label>
+        <label>
+          <span className="text-[9px] text-[#8e8e93]">Ride / visit (s)</span>
+          <input
+            type="number"
+            min={2}
+            max={600}
+            className={field}
+            value={draft.dwell_seconds}
+            onChange={(e) => setDraft({ dwell_seconds: num(e.target.value, 2, 600, draft.dwell_seconds) })}
+          />
+        </label>
+        <label>
+          <span className="text-[9px] text-[#8e8e93]">Size radius (m)</span>
+          <input
+            type="number"
+            min={4}
+            max={60}
+            className={field}
+            value={draft.radius}
+            onChange={(e) => setDraft({ radius: num(e.target.value, 4, 60, draft.radius) })}
+          />
+        </label>
+        <label>
+          <span className="text-[9px] text-[#8e8e93]">Fun level</span>
+          <select
+            className={field}
+            value={draft.fun}
+            onChange={(e) => setDraft({ fun: Number(e.target.value) })}
+          >
+            <option value={0.04}>Low</option>
+            <option value={0.065}>Medium</option>
+            <option value={0.09}>High</option>
+            <option value={0.12}>Thrilling</option>
+          </select>
+        </label>
+        <label className="col-span-3">
+          <span className="text-[9px] text-[#8e8e93]">Pull (how much people want it): {Math.round(draft.pull_strength * 100)}%</span>
+          <input
+            type="range"
+            min={0.1}
+            max={1}
+            step={0.05}
+            className="w-full accent-orange-400"
+            value={draft.pull_strength}
+            onChange={(e) => setDraft({ pull_strength: Number(e.target.value) })}
+          />
+        </label>
+        <button
+          type="button"
+          onClick={saveTemplate}
+          className="self-end flex items-center justify-center gap-1 py-1 rounded-sm bg-orange-500/20 hover:bg-orange-500/35 border border-orange-400/60 text-orange-200 font-medium"
+        >
+          <Save className="w-3 h-3" /> Save design
+        </button>
+      </div>
+      {templates.length > 0 && (
+        <div className="flex flex-wrap gap-1 pt-1 border-t border-[#33333a]">
+          {templates.map((t) => (
+            <span
+              key={t.name}
+              className="flex items-center gap-1 pl-1.5 pr-0.5 py-0.5 rounded-sm border border-[#3a3a42] bg-[#151517]"
+            >
+              <button
+                type="button"
+                onClick={() => setDraft({ ...t })}
+                className="flex items-center gap-1 hover:text-white"
+                title={`${t.custom_type || 'Custom'} · cap ${t.capacity} · ${t.dwell_seconds}s`}
+              >
+                <span className="w-2 h-2 rounded-full" style={{ background: t.color }} />
+                {t.name}
+              </button>
+              <button
+                type="button"
+                onClick={() => deleteTemplate(t.name)}
+                className="p-0.5 text-[#7a7a80] hover:text-red-400"
+                title="Delete design"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -405,7 +405,7 @@ impl NavGrid {
                         rasterize_segment(&mut blocked, cols, rows, origin_x, origin_y, cell_size, gb, b);
                     }
                 }
-                GateKind::Exit => {
+                GateKind::Exit | GateKind::Spawn => {
                     // Open exit portal leading out of the map
                 }
             }

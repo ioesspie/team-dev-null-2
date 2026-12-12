@@ -4,6 +4,7 @@ import {
   Compass,
   Crown,
   Cross,
+  DoorOpen,
   FerrisWheel,
   Gamepad2,
   Hand,
@@ -18,6 +19,7 @@ import {
   Shield,
   ShieldCheck,
   Siren,
+  Sparkles,
   Speaker,
   Spline,
   Tent,
@@ -93,6 +95,13 @@ const CATEGORIES: ToolCategory[] = [
     id: 'gates',
     label: 'GATES',
     options: [
+      {
+        id: 'gate_spawn',
+        label: 'Spawn Point',
+        desc: 'Where people arrive · set arrivals/sec in the inspector',
+        shortcut: 'E',
+        icon: DoorOpen,
+      },
       {
         id: 'gate_entrance',
         label: 'Queue',
@@ -215,6 +224,13 @@ const CATEGORIES: ToolCategory[] = [
         desc: 'Relaxing hangout · relieves stress for peaceful fans',
         shortcut: 'C',
         icon: Coffee,
+      },
+      {
+        id: 'fun_custom',
+        label: 'Custom Attraction',
+        desc: 'Design your own: name, capacity, ride time, colour',
+        shortcut: 'X',
+        icon: Sparkles,
       },
     ],
   },
