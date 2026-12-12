@@ -1,0 +1,176 @@
+import type { FestivalLayout, SimConfig, SimFrame, TelemetrySnapshot } from '../types/festival';
+
+type FrameListener = (frame: SimFrame) => void;
+type TelemetryListener = (telemetry: TelemetrySnapshot) => void;
+type LayoutSyncListener = (layout: FestivalLayout) => void;
+type StatusListener = (connected: boolean) => void;
+
+const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:3001/ws/sim';
+
+export class SimClient {
+  private ws: WebSocket | null = null;
+  private reconnectTimer: number | null = null;
+  private frameListeners = new Set<FrameListener>();
+  private telemetryListeners = new Set<TelemetryListener>();
+  private layoutSyncListeners = new Set<LayoutSyncListener>();
+  private statusListeners = new Set<StatusListener>();
+  public latestFrame: SimFrame | null = null;
+
+  connect() {
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const ws = new WebSocket(WS_URL);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+
+    ws.onopen = () => {
+      this.statusListeners.forEach((cb) => cb(true));
+    };
+
+    ws.onclose = () => {
+      this.statusListeners.forEach((cb) => cb(false));
+      this.ws = null;
+      if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = window.setTimeout(() => this.connect(), 1500);
+    };
+
+    ws.onerror = () => {
+      ws.close();
+    };
+
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        const frame = decodeBinaryFrame(ev.data);
+        if (frame) {
+          this.latestFrame = frame;
+          this.frameListeners.forEach((cb) => cb(frame));
+        }
+      } else if (typeof ev.data === 'string') {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'telemetry' && msg.data) {
+            this.telemetryListeners.forEach((cb) => cb(msg.data as TelemetrySnapshot));
+          } else if (msg.type === 'layout_sync' && msg.layout) {
+            this.layoutSyncListeners.forEach((cb) => cb(msg.layout as FestivalLayout));
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      }
+    };
+  }
+
+  private send(payload: unknown) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  loadLayout(layout: FestivalLayout) {
+    this.send({ type: 'load_layout', layout });
+  }
+
+  start() {
+    this.send({ type: 'start' });
+  }
+
+  pause() {
+    this.send({ type: 'pause' });
+  }
+
+  reset() {
+    this.send({ type: 'reset' });
+  }
+
+  setSpeed(multiplier: number) {
+    this.send({ type: 'set_speed', multiplier });
+  }
+
+  updateAdSpot(id: string, active?: boolean, pull_strength?: number) {
+    this.send({ type: 'update_ad_spot', id, active, pull_strength });
+  }
+
+  toggleStage(id: string, active: boolean) {
+    this.send({ type: 'toggle_stage', id, active });
+  }
+
+  setEvacuating(evacuating: boolean) {
+    this.send({ type: 'set_evacuating', evacuating });
+  }
+
+  updateConfig(config: SimConfig) {
+    this.send({ type: 'update_config', config });
+  }
+
+  onFrame(cb: FrameListener) {
+    this.frameListeners.add(cb);
+    return () => {
+      this.frameListeners.delete(cb);
+    };
+  }
+
+  onTelemetry(cb: TelemetryListener) {
+    this.telemetryListeners.add(cb);
+    return () => {
+      this.telemetryListeners.delete(cb);
+    };
+  }
+
+  onLayoutSync(cb: LayoutSyncListener) {
+    this.layoutSyncListeners.add(cb);
+    return () => {
+      this.layoutSyncListeners.delete(cb);
+    };
+  }
+
+  onStatus(cb: StatusListener) {
+    this.statusListeners.add(cb);
+    return () => {
+      this.statusListeners.delete(cb);
+    };
+  }
+}
+
+function decodeBinaryFrame(buf: ArrayBuffer): SimFrame | null {
+  if (buf.byteLength < 16) return null;
+  const view = new DataView(buf);
+  const agentCount = view.getUint32(0, true);
+  const hmCols = view.getUint16(4, true);
+  const hmRows = view.getUint16(6, true);
+  const simTimeSec = view.getFloat32(8, true);
+  const flags = view.getUint32(12, true);
+
+  const expectedBytes = 16 + agentCount * 10 + hmCols * hmRows;
+  if (buf.byteLength < expectedBytes) return null;
+
+  const positions = new Float32Array(agentCount * 2);
+  const states = new Uint8Array(agentCount);
+  const personalities = new Uint8Array(agentCount);
+
+  let offset = 16;
+  for (let i = 0; i < agentCount; i++) {
+    positions[i * 2] = view.getFloat32(offset, true);
+    positions[i * 2 + 1] = view.getFloat32(offset + 4, true);
+    states[i] = view.getUint8(offset + 8);
+    personalities[i] = view.getUint8(offset + 9);
+    offset += 10;
+  }
+
+  const heatmap = new Uint8Array(buf, offset, hmCols * hmRows);
+
+  return {
+    agentCount,
+    hmCols,
+    hmRows,
+    simTimeSec,
+    running: (flags & 1) !== 0,
+    evacuating: (flags & 2) !== 0,
+    positions,
+    states,
+    personalities,
+    heatmap,
+  };
+}
+
+export const simClient = new SimClient();
