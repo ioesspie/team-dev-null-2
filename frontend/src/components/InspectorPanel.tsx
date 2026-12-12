@@ -40,6 +40,8 @@ export function InspectorPanel() {
     setShowSettings,
     updateLand,
     deleteLand,
+    updateZone,
+    deleteZone,
     updateStage,
     updateFence,
     updateFenceMeta,
@@ -65,12 +67,25 @@ export function InspectorPanel() {
   const gate = layout.gates.find((g) => g.id === selectedId);
   const fence = layout.fences.find((f) => f.id === selectedId);
   const road = (layout.roads ?? []).find((r) => r.id === selectedId);
+  const selectedZone = (layout.zones ?? []).find((z) => z.id === selectedId);
   const selectedLand =
     layout.lands?.find((l) => l.id === selectedId) ??
     (selectedId === '__site_boundary__' && layout.lands?.[0] ? layout.lands[0] : undefined);
   const edgeFence = selectedEdge
     ? layout.fences.find((f) => f.id === selectedEdge.fenceId)
     : undefined;
+
+  const zoneArea = (() => {
+    const p = selectedZone?.points;
+    if (!p || p.length < 3) return 0;
+    let sum = 0;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[i];
+      const b = p[(i + 1) % p.length];
+      sum += a.x * b.y - b.x * a.y;
+    }
+    return Math.abs(sum) / 2;
+  })();
 
   const landArea = (() => {
     const p = selectedLand?.points;
@@ -214,7 +229,9 @@ export function InspectorPanel() {
             <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[#e5e5e5]">
               {selectedLand
                 ? 'Land Parcel'
-                : stage
+                : selectedZone
+                  ? 'Zone Area'
+                  : stage
                   ? 'Stage'
                   : guard
                     ? 'Guard'
@@ -229,7 +246,9 @@ export function InspectorPanel() {
                             ? 'Exit'
                             : gate.kind === 'spawn'
                               ? 'Spawn Point'
-                              : 'Queue'
+                              : gate.kind === 'parking'
+                                ? 'Parking Spot'
+                                : 'Queue'
                         : road
                           ? 'Road / Walkway'
                           : fence?.kind === 'vip_queue'
@@ -241,7 +260,11 @@ export function InspectorPanel() {
             <div className="flex items-center gap-1">
               <button
                 onClick={() =>
-                  selectedLand ? deleteLand(selectedLand.id) : deleteEntity(selectedId)
+                  selectedLand
+                    ? deleteLand(selectedLand.id)
+                    : selectedZone
+                      ? deleteZone(selectedZone.id)
+                      : deleteEntity(selectedId)
                 }
                 className="p-1 rounded-sm text-red-400 hover:bg-red-500/15"
                 title="Delete (Del)"
@@ -257,6 +280,67 @@ export function InspectorPanel() {
               </button>
             </div>
           </div>
+
+          {selectedZone && (
+            <div className="space-y-3 text-xs">
+              <label className="block">
+                <span className="text-[#9e9e9e] text-[11px]">Zone Name</span>
+                <input
+                  value={selectedZone.name}
+                  onChange={(e) => updateZone(selectedZone.id, { name: e.target.value })}
+                  className={inputClass}
+                />
+              </label>
+              <div className="space-y-1.5">
+                <span className="text-[#9e9e9e] text-[11px]">Zone Color</span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {['#38bdf8', '#a855f7', '#10b981', '#f59e0b', '#f43f5e', '#06b6d4', '#eab308', '#ec4899'].map(
+                    (swatch) => (
+                      <button
+                        key={swatch}
+                        type="button"
+                        onClick={() => updateZone(selectedZone.id, { color: swatch }, true)}
+                        style={{ backgroundColor: swatch }}
+                        className={`w-5 h-5 rounded-sm border transition ${
+                          selectedZone.color.toLowerCase() === swatch
+                            ? 'border-white scale-110'
+                            : 'border-black/40 opacity-80 hover:opacity-100'
+                        }`}
+                      />
+                    ),
+                  )}
+                  <input
+                    type="color"
+                    value={selectedZone.color || '#38bdf8'}
+                    onChange={(e) => updateZone(selectedZone.id, { color: e.target.value })}
+                    className="w-6 h-5 rounded-sm bg-transparent border border-[#3e3e42] cursor-pointer"
+                    title="Custom Color"
+                  />
+                </div>
+              </div>
+              <CadSlider
+                label="Fill Opacity"
+                displayValue={`${Math.round((selectedZone.opacity ?? 0.16) * 100)}%`}
+                value={selectedZone.opacity ?? 0.16}
+                min={0.04}
+                max={0.45}
+                step={0.02}
+                onChange={(opacity) => updateZone(selectedZone.id, { opacity })}
+              />
+              <div className="flex items-center justify-between text-[#9e9e9e]">
+                <span>
+                  Area: <strong className="text-white font-mono">{Math.round(zoneArea).toLocaleString()} m²</strong>
+                </span>
+                <span className="text-[10px] font-mono text-[#7a7a7e]">
+                  {selectedZone.points.length} nodes
+                </span>
+              </div>
+              <p className="text-[10px] text-[#7c7c82] leading-relaxed">
+                Drag white corner nodes to reshape (snaps to land &amp; zone edges), or click{' '}
+                <strong className="text-[#c0c0c6]">+</strong> on an edge to add a node.
+              </p>
+            </div>
+          )}
 
           {selectedLand && (
             <div className="space-y-3 text-xs">
@@ -915,7 +999,7 @@ export function InspectorPanel() {
                   onChange={(spawn_rate) => updateGate(gate.id, { spawn_rate })}
                 />
               )}
-              {gate.kind === 'spawn' && (
+              {(gate.kind === 'spawn' || gate.kind === 'parking') && (
                 <>
                   <CadSlider
                     label="Arrivals at peak"
@@ -927,9 +1011,9 @@ export function InspectorPanel() {
                     onChange={(spawn_rate) => updateGate(gate.id, { spawn_rate })}
                   />
                   <p className="text-[10px] text-[#7c7c82] leading-relaxed -mt-1">
-                    Once any spawn point exists, people arrive only at spawn points (split by their rates) instead of
-                    along the land edges. Width sets how spread out the arrivals are. With no Exit, people leave
-                    through the spawn points.
+                    {gate.kind === 'parking'
+                      ? 'Attendees arrive from their parked cars (split by arrival rate across parking & spawn points) and walk back here to drive home during leaving hours.'
+                      : 'Once any spawn point or parking lot exists, people arrive only there (split by their rates) instead of along the land edges. Width sets how spread out the arrivals are.'}
                   </p>
                 </>
               )}

@@ -283,6 +283,8 @@ pub enum GateKind {
     Queue,
     /// Spawn point: where attendees arrive on the map (spawn_rate = people/sec at peak)
     Spawn,
+    /// Parking lot: attendees arrive from parked cars and return here to leave at closing hours
+    Parking,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -420,6 +422,25 @@ pub struct LandParcel {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Zone {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_zone_color")]
+    pub color: String,
+    pub points: Vec<Vec2>,
+    #[serde(default = "default_zone_opacity")]
+    pub opacity: f32,
+}
+
+fn default_zone_color() -> String {
+    "#38bdf8".into()
+}
+
+fn default_zone_opacity() -> f32 {
+    0.16
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FestivalLayout {
     #[serde(default = "default_world_width")]
     pub width: f32,
@@ -431,6 +452,9 @@ pub struct FestivalLayout {
     /// Multiple independent buildable land parcels.
     #[serde(default)]
     pub lands: Vec<LandParcel>,
+    /// Named, colored interior zones inside the land boundary.
+    #[serde(default)]
+    pub zones: Vec<Zone>,
     #[serde(default)]
     pub stages: Vec<Stage>,
     #[serde(default)]
@@ -546,6 +570,7 @@ impl FestivalLayout {
                     Vec2::new(0.0, 80.0),
                 ],
             }],
+            zones: vec![],
             stages: vec![Stage {
                 id: "stage-main".into(),
                 name: "Main Stage".into(),

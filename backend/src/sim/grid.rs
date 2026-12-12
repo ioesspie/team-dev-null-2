@@ -405,7 +405,7 @@ impl NavGrid {
                         rasterize_segment(&mut blocked, cols, rows, origin_x, origin_y, cell_size, gb, b);
                     }
                 }
-                GateKind::Exit | GateKind::Spawn => {
+                GateKind::Exit | GateKind::Spawn | GateKind::Parking => {
                     // Open exit portal leading out of the map
                 }
             }
@@ -469,6 +469,98 @@ impl NavGrid {
             return true;
         }
         self.blocked[r * self.cols + c]
+    }
+
+    #[inline]
+    pub fn is_blocked_world(&self, x: f32, y: f32) -> bool {
+        let c = ((x - self.origin_x) / self.cell_size).floor() as isize;
+        let r = ((y - self.origin_y) / self.cell_size).floor() as isize;
+        if c < 0 || r < 0 || (c as usize) >= self.cols || (r as usize) >= self.rows {
+            return true;
+        }
+        self.blocked[r as usize * self.cols + c as usize]
+    }
+
+    /// Find a nearby open, walkable world position to reposition a stuck attendee.
+    /// Searches expanding rings around `pos`, preferring open cells (not tight pockets)
+    /// and gently biasing toward `preferred_dir`.
+    pub fn find_reposition_spot(
+        &self,
+        pos: Vec2,
+        preferred_dir: Vec2,
+        min_radius_cells: usize,
+        max_radius_cells: usize,
+    ) -> Option<Vec2> {
+        let base_c = ((pos.x - self.origin_x) / self.cell_size).floor() as isize;
+        let base_r = ((pos.y - self.origin_y) / self.cell_size).floor() as isize;
+        let pref = preferred_dir.normalized();
+        let has_pref = pref.length() > 0.1;
+
+        for ring in min_radius_cells.max(1)..=max_radius_cells {
+            let ri = ring as isize;
+            let mut best: Option<(f32, Vec2)> = None;
+
+            for dr in -ri..=ri {
+                for dc in -ri..=ri {
+                    if dc.abs() != ri && dr.abs() != ri {
+                        continue;
+                    }
+                    let c = base_c + dc;
+                    let r = base_r + dr;
+                    if c < 0 || r < 0 || (c as usize) >= self.cols || (r as usize) >= self.rows {
+                        continue;
+                    }
+                    let cu = c as usize;
+                    let ru = r as usize;
+                    if self.is_blocked(cu, ru) {
+                        continue;
+                    }
+
+                    // Count walkable 8-neighbors so we don't drop them into a 1-cell crack
+                    let mut open_neighbors = 0u8;
+                    for ndr in -1isize..=1 {
+                        for ndc in -1isize..=1 {
+                            if ndc == 0 && ndr == 0 {
+                                continue;
+                            }
+                            let nc = c + ndc;
+                            let nr = r + ndr;
+                            if nc >= 0
+                                && nr >= 0
+                                && (nc as usize) < self.cols
+                                && (nr as usize) < self.rows
+                                && !self.is_blocked(nc as usize, nr as usize)
+                            {
+                                open_neighbors += 1;
+                            }
+                        }
+                    }
+                    if open_neighbors < 3 {
+                        continue;
+                    }
+
+                    let wx = self.origin_x + (cu as f32 + 0.5) * self.cell_size;
+                    let wy = self.origin_y + (ru as f32 + 0.5) * self.cell_size;
+                    let dx = wx - pos.x;
+                    let dy = wy - pos.y;
+                    let dist = (dx * dx + dy * dy).sqrt().max(1e-4);
+                    let dir_align = if has_pref {
+                        (dx / dist) * pref.x + (dy / dist) * pref.y
+                    } else {
+                        0.0
+                    };
+                    let score = open_neighbors as f32 * 0.6 + dir_align * 1.4 - dist * 0.12;
+                    if best.map_or(true, |(b, _)| score > b) {
+                        best = Some((score, Vec2::new(wx, wy)));
+                    }
+                }
+            }
+
+            if let Some((_, spot)) = best {
+                return Some(spot);
+            }
+        }
+        None
     }
 
     #[inline]

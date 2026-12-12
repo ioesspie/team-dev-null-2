@@ -88,7 +88,7 @@ export interface CustomAttractionTemplate {
   color: string;
 }
 
-export type GateKind = 'entrance' | 'vip_entrance' | 'exit' | 'queue' | 'spawn';
+export type GateKind = 'entrance' | 'vip_entrance' | 'exit' | 'queue' | 'spawn' | 'parking';
 
 export interface Gate {
   id: string;
@@ -135,11 +135,20 @@ export interface LandParcel {
   points: Vec2[];
 }
 
+export interface Zone {
+  id: string;
+  name: string;
+  color: string;
+  points: Vec2[];
+  opacity?: number;
+}
+
 export interface FestivalLayout {
   width: number;
   height: number;
   site_boundary: Vec2[];
   lands?: LandParcel[];
+  zones?: Zone[];
   stages: Stage[];
   fences: Fence[];
   roads?: Road[];
@@ -235,6 +244,7 @@ export type EditorTool =
   | 'select'
   | 'pan'
   | 'land'
+  | 'zone'
   | 'fence'
   | 'road'
   | 'stage_main'
@@ -254,6 +264,7 @@ export type EditorTool =
   | 'fun_chill'
   | 'fun_custom'
   | 'gate_spawn'
+  | 'gate_parking'
   | 'gate_entrance'
   | 'gate_vip'
   | 'gate_exit'

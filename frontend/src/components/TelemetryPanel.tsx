@@ -31,8 +31,8 @@ export function TelemetryPanel() {
   const activeIncidents = telemetry?.active_incidents ?? 0;
   const totalAgents = telemetry?.total_agents ?? 0;
   const adVisits = telemetry?.ad_spot_visits ?? 0;
-  const festivalTime = telemetry?.festival_time ?? '14:00';
-  const festivalPhase = telemetry?.festival_phase ?? 'Early Doors';
+  const festivalTime = telemetry?.festival_time ?? 'Day 1 · 12:00';
+  const festivalPhase = telemetry?.festival_phase ?? 'Early Entry';
   const arrivalPct = telemetry?.arrival_rate_pct ?? 18;
 
   const scoreColor =

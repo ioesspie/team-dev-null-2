@@ -570,6 +570,353 @@ function rotatePoint(x: number, y: number, cx: number, cy: number, angle: number
   return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
 }
 
+function hitTestZone(layout: FestivalLayout, pt: Vec2, edgeTol: number): string | null {
+  const zones = layout.zones ?? [];
+  for (let i = zones.length - 1; i >= 0; i--) {
+    const z = zones[i];
+    if (z.points.length < 3) continue;
+    for (let j = 0; j < z.points.length; j++) {
+      if (distToSegment(pt, z.points[j], z.points[(j + 1) % z.points.length]) <= edgeTol) {
+        return z.id;
+      }
+    }
+  }
+  let bestId: string | null = null;
+  let bestArea = Infinity;
+  for (const z of zones) {
+    if (z.points.length >= 3 && pointInPolygon(pt.x, pt.y, z.points)) {
+      const a = polygonArea(z.points);
+      if (a < bestArea) {
+        bestArea = a;
+        bestId = z.id;
+      }
+    }
+  }
+  return bestId;
+}
+
+interface ZoneAnchorSnap {
+  point: Vec2;
+  snapped: boolean;
+  targetKind: 'land' | 'zone' | null;
+  targetId: string | null;
+  edgeIdx: number;
+  t: number;
+}
+
+interface PendingZoneCut {
+  sideA: Vec2[];
+  sideB: Vec2[];
+  replaceZoneId: string | null;
+  useA: boolean;
+  useB: boolean;
+  nameA: string;
+  nameB: string;
+  colorA: string;
+  colorB: string;
+}
+
+const ZONE_SWATCHES = ['#38bdf8', '#a855f7', '#10b981', '#f59e0b', '#f43f5e', '#06b6d4', '#eab308', '#ec4899'];
+
+function projectPointOnSeg(pt: Vec2, a: Vec2, b: Vec2): { point: Vec2; dist: number; t: number } {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-8) return { point: { x: a.x, y: a.y }, dist: Math.hypot(pt.x - a.x, pt.y - a.y), t: 0 };
+  const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+  const px = a.x + dx * t;
+  const py = a.y + dy * t;
+  return { point: { x: px, y: py }, dist: Math.hypot(pt.x - px, pt.y - py), t };
+}
+
+function locateOnPolygonPerimeter(
+  pt: Vec2,
+  poly: Vec2[],
+  tol: number,
+): { point: Vec2; edgeIdx: number; t: number; dist: number } | null {
+  let best: { point: Vec2; edgeIdx: number; t: number; dist: number } | null = null;
+  for (let i = 0; i < poly.length; i++) {
+    const v = poly[i];
+    const dv = Math.hypot(pt.x - v.x, pt.y - v.y);
+    if (dv <= tol && (!best || dv < best.dist)) {
+      best = { point: { x: v.x, y: v.y }, edgeIdx: i, t: 0, dist: dv };
+    }
+  }
+  if (best) return best;
+  for (let i = 0; i < poly.length; i++) {
+    const proj = projectPointOnSeg(pt, poly[i], poly[(i + 1) % poly.length]);
+    if (proj.dist <= tol && (!best || proj.dist < best.dist)) {
+      best = { point: proj.point, edgeIdx: i, t: proj.t, dist: proj.dist };
+    }
+  }
+  return best;
+}
+
+function snapToZoneAnchor(pt: Vec2, layout: FestivalLayout, tol: number): ZoneAnchorSnap {
+  const lands = getLandPolys(layout);
+  const zones = layout.zones ?? [];
+  let best: ZoneAnchorSnap = {
+    point: pt,
+    snapped: false,
+    targetKind: null,
+    targetId: null,
+    edgeIdx: -1,
+    t: 0,
+  };
+  let bestDist = tol;
+
+  // 1. Existing zone nodes (slightly preferred so you can subdivide existing zones cleanly)
+  for (const z of zones) {
+    for (let i = 0; i < z.points.length; i++) {
+      const v = z.points[i];
+      const d = Math.hypot(pt.x - v.x, pt.y - v.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = { point: { x: v.x, y: v.y }, snapped: true, targetKind: 'zone', targetId: z.id, edgeIdx: i, t: 0 };
+      }
+    }
+  }
+  // 2. Land boundary nodes
+  for (const land of lands) {
+    for (let i = 0; i < land.points.length; i++) {
+      const v = land.points[i];
+      const d = Math.hypot(pt.x - v.x, pt.y - v.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { point: { x: v.x, y: v.y }, snapped: true, targetKind: 'land', targetId: land.id, edgeIdx: i, t: 0 };
+      }
+    }
+  }
+  if (best.snapped) return best;
+
+  // 3. Existing zone edges
+  for (const z of zones) {
+    const poly = z.points;
+    for (let i = 0; i < poly.length; i++) {
+      const proj = projectPointOnSeg(pt, poly[i], poly[(i + 1) % poly.length]);
+      if (proj.dist <= bestDist) {
+        bestDist = proj.dist;
+        best = { point: proj.point, snapped: true, targetKind: 'zone', targetId: z.id, edgeIdx: i, t: proj.t };
+      }
+    }
+  }
+  // 4. Land boundary edges
+  for (const land of lands) {
+    const poly = land.points;
+    for (let i = 0; i < poly.length; i++) {
+      const proj = projectPointOnSeg(pt, poly[i], poly[(i + 1) % poly.length]);
+      if (proj.dist < bestDist) {
+        bestDist = proj.dist;
+        best = { point: proj.point, snapped: true, targetKind: 'land', targetId: land.id, edgeIdx: i, t: proj.t };
+      }
+    }
+  }
+  return best;
+}
+
+function splitPolygonByCut(
+  poly: Vec2[],
+  draft: Vec2[],
+  startLoc: { point: Vec2; edgeIdx: number; t: number },
+  endLoc: { point: Vec2; edgeIdx: number; t: number },
+): { sideA: Vec2[]; sideB: Vec2[] } | null {
+  const n = poly.length;
+  if (n < 3) return null;
+
+  const trace = (dir: 1 | -1): Vec2[] => {
+    const pts: Vec2[] = [startLoc.point, ...draft.slice(1), endLoc.point];
+    if (startLoc.edgeIdx === endLoc.edgeIdx) {
+      const forwardSameEdge = dir === 1 ? endLoc.t <= startLoc.t : endLoc.t >= startLoc.t;
+      if (forwardSameEdge) return pts;
+    }
+    let idx = dir === 1 ? (endLoc.edgeIdx + 1) % n : endLoc.edgeIdx;
+    const stopIdx = dir === 1 ? (startLoc.edgeIdx + 1) % n : startLoc.edgeIdx;
+    let guard = 0;
+    while (idx !== stopIdx && guard < n + 1) {
+      pts.push({ x: poly[idx].x, y: poly[idx].y });
+      idx = (idx + dir + n) % n;
+      guard++;
+    }
+    return pts;
+  };
+
+  const dedupe = (arr: Vec2[]) => {
+    const out: Vec2[] = [];
+    for (const p of arr) {
+      const prev = out[out.length - 1];
+      if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.2) out.push(p);
+    }
+    if (out.length > 2 && Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= 0.2) {
+      out.pop();
+    }
+    return out;
+  };
+
+  const sideA = dedupe(trace(1));
+  const sideB = dedupe(trace(-1));
+  if (sideA.length < 3 || sideB.length < 3) return null;
+  if (polygonArea(sideA) < 1.0 || polygonArea(sideB) < 1.0) return null;
+  return { sideA, sideB };
+}
+
+function segmentsStrictlyCross(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
+  const rX = b.x - a.x;
+  const rY = b.y - a.y;
+  const sX = d.x - c.x;
+  const sY = d.y - c.y;
+  const rxs = cross2d(rX, rY, sX, sY);
+  if (Math.abs(rxs) < 1e-6) return false;
+  const qpx = c.x - a.x;
+  const qpy = c.y - a.y;
+  const t = cross2d(qpx, qpy, sX, sY) / rxs;
+  const u = cross2d(qpx, qpy, rX, rY) / rxs;
+  return t > 0.005 && t < 0.995 && u > 0.005 && u < 0.995;
+}
+
+function pointStrictlyInsidePolygon(pt: Vec2, poly: Vec2[], edgeMargin = 0.25): boolean {
+  if (poly.length < 3 || !pointInPolygon(pt.x, pt.y, poly)) return false;
+  for (let i = 0; i < poly.length; i++) {
+    if (distToSegment(pt, poly[i], poly[(i + 1) % poly.length]) <= edgeMargin) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function segmentCrossesAnyZone(
+  a: Vec2,
+  b: Vec2,
+  layout: FestivalLayout,
+  draftPts: Vec2[],
+  excludeZoneId?: string | null,
+): boolean {
+  // 1. Prevent self-intersection with earlier segments of the active draft
+  for (let i = 0; i + 1 < draftPts.length; i++) {
+    if (segmentsStrictlyCross(a, b, draftPts[i], draftPts[i + 1])) return true;
+  }
+  // 2. Prevent crossing any existing zone's edges
+  for (const z of layout.zones ?? []) {
+    if (excludeZoneId && z.id === excludeZoneId) continue;
+    const poly = z.points;
+    if (poly.length < 3) continue;
+    for (let i = 0; i < poly.length; i++) {
+      if (segmentsStrictlyCross(a, b, poly[i], poly[(i + 1) % poly.length])) return true;
+    }
+  }
+  // 3. Prevent cutting outside/across land boundary edges
+  for (const land of getLandPolys(layout)) {
+    const poly = land.points;
+    for (let i = 0; i < poly.length; i++) {
+      if (segmentsStrictlyCross(a, b, poly[i], poly[(i + 1) % poly.length])) return true;
+    }
+  }
+  return false;
+}
+
+function zonePolygonIntersectsExisting(
+  poly: Vec2[],
+  layout: FestivalLayout,
+  excludeZoneId?: string | null,
+): boolean {
+  const n = poly.length;
+  if (n < 3) return true;
+  // 1. Self-intersection check
+  for (let i = 0; i < n; i++) {
+    const a1 = poly[i];
+    const a2 = poly[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      if (segmentsStrictlyCross(a1, a2, poly[j], poly[(j + 1) % n])) return true;
+    }
+  }
+  // 2. Check against every other existing zone (shared boundary edges are OK; interior overlap is NOT)
+  for (const z of layout.zones ?? []) {
+    if (excludeZoneId && z.id === excludeZoneId) continue;
+    const other = z.points;
+    if (other.length < 3) continue;
+    for (let i = 0; i < n; i++) {
+      const a1 = poly[i];
+      const a2 = poly[(i + 1) % n];
+      for (let j = 0; j < other.length; j++) {
+        if (segmentsStrictlyCross(a1, a2, other[j], other[(j + 1) % other.length])) {
+          return true;
+        }
+      }
+      // Check midpoint of edge a1-a2 strictly inside other zone
+      const mid = { x: (a1.x + a2.x) * 0.5, y: (a1.y + a2.y) * 0.5 };
+      if (pointStrictlyInsidePolygon(mid, other)) return true;
+    }
+    // Check centroid & vertices strictly inside each other
+    if (pointStrictlyInsidePolygon(polygonCentroid(poly), other)) return true;
+    if (pointStrictlyInsidePolygon(polygonCentroid(other), poly)) return true;
+    for (const v of poly) {
+      if (pointStrictlyInsidePolygon(v, other)) return true;
+    }
+    for (const v of other) {
+      if (pointStrictlyInsidePolygon(v, poly)) return true;
+    }
+  }
+  return false;
+}
+
+function buildBothCutSides(
+  draft: Vec2[],
+  endPt: Vec2,
+  layout: FestivalLayout,
+  tol: number,
+): { sideA: Vec2[]; sideB: Vec2[]; replaceZoneId: string | null } | null {
+  if (draft.length < 1) return null;
+  const startPt = draft[0];
+  if (Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y) <= 1.0) return null;
+
+  // 1. Prefer cutting an existing zone whose perimeter contains both startPt & endPt (smallest zone first)
+  const zonesSorted = [...(layout.zones ?? [])]
+    .filter((z) => z.points.length >= 3)
+    .sort((a, b) => polygonArea(a.points) - polygonArea(b.points));
+
+  for (const z of zonesSorted) {
+    const sLoc = locateOnPolygonPerimeter(startPt, z.points, tol);
+    const eLoc = locateOnPolygonPerimeter(endPt, z.points, tol);
+    if (sLoc && eLoc) {
+      const cut = splitPolygonByCut(z.points, draft, sLoc, eLoc);
+      if (cut) return { ...cut, replaceZoneId: z.id };
+    }
+  }
+
+  // 2. Otherwise cut a land boundary parcel whose perimeter contains both startPt & endPt
+  for (const land of getLandPolys(layout)) {
+    const sLoc = locateOnPolygonPerimeter(startPt, land.points, tol);
+    const eLoc = locateOnPolygonPerimeter(endPt, land.points, tol);
+    if (sLoc && eLoc) {
+      const cut = splitPolygonByCut(land.points, draft, sLoc, eLoc);
+      if (cut) return { ...cut, replaceZoneId: null };
+    }
+  }
+  return null;
+}
+
+function polygonArea(pts: Vec2[]): number {
+  if (pts.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) / 2;
+}
+
+function polygonCentroid(pts: Vec2[]): Vec2 {
+  if (pts.length === 0) return { x: 0, y: 0 };
+  let sx = 0;
+  let sy = 0;
+  for (const p of pts) {
+    sx += p.x;
+    sy += p.y;
+  }
+  return { x: sx / pts.length, y: sy / pts.length };
+}
+
 function hitTest(layout: FestivalLayout, pt: Vec2, edgeTol: number): string | null {
   for (let i = layout.guards.length - 1; i >= 0; i--) {
     const g = layout.guards[i];
@@ -599,6 +946,8 @@ function hitTest(layout: FestivalLayout, pt: Vec2, edgeTol: number): string | nu
       if (distToSegment(pt, r.points[i], r.points[i + 1]) <= halfW) return r.id;
     }
   }
+  const zoneHit = hitTestZone(layout, pt, edgeTol);
+  if (zoneHit) return zoneHit;
   return null;
 }
 
@@ -623,7 +972,7 @@ function findEndpointSnap(layout: FestivalLayout, pt: Vec2, tol: number): Vec2 |
   }
   // Also snap to both end posts of Queue & VIP Queue gates so fences connect seamlessly!
   for (const g of layout.gates) {
-    if (g.kind === 'exit' || g.kind === 'spawn') continue;
+    if (g.kind === 'exit' || g.kind === 'spawn' || g.kind === 'parking') continue;
     const halfW = g.width / 2;
     const rot = g.rotation ?? 0;
     const dx = -Math.sin(rot) * halfW;
@@ -750,6 +1099,7 @@ export function BlueprintCanvas() {
     origB: Vec2;
   } | null>(null);
   const draggingLandVertexRef = useRef<{ landId: string; vertexIdx: number } | null>(null);
+  const draggingZoneVertexRef = useRef<{ zoneId: string; vertexIdx: number } | null>(null);
   const draggingGuardWaypointRef = useRef<{ guardId: string; waypointIdx: number } | null>(null);
   const draggingWholeFenceRef = useRef<{
     fenceId: string;
@@ -759,6 +1109,13 @@ export function BlueprintCanvas() {
   const fenceDraftRef = useRef<Vec2[]>([]);
   const appendFenceTargetRef = useRef<{ fenceId: string; end: 'start' | 'end' } | null>(null);
   const landDraftRef = useRef<Vec2[]>([]);
+  const zoneDraftRef = useRef<Vec2[]>([]);
+  const zoneStartAnchorRef = useRef<ZoneAnchorSnap | null>(null);
+  const [pendingZoneCut, setPendingZoneCut] = useState<PendingZoneCut | null>(null);
+  const pendingZoneCutRef = useRef<PendingZoneCut | null>(null);
+  useEffect(() => {
+    pendingZoneCutRef.current = pendingZoneCut;
+  }, [pendingZoneCut]);
   const roadDraftRef = useRef<Vec2[]>([]);
 
   const hoverScreenRef = useRef<Vec2 | null>(null);
@@ -841,6 +1198,11 @@ export function BlueprintCanvas() {
       store.addLand([...landDraftRef.current]);
     }
     landDraftRef.current = [];
+    if (zoneDraftRef.current.length >= 3 && closeLoop) {
+      store.addZone([...zoneDraftRef.current]);
+    }
+    zoneDraftRef.current = [];
+    zoneStartAnchorRef.current = null;
     if (roadDraftRef.current.length >= 2) {
       const deduped: Vec2[] = [];
       for (const p of roadDraftRef.current) {
@@ -1016,15 +1378,23 @@ export function BlueprintCanvas() {
           useFestivalStore.getState().setEditingRouteGuardId(null);
           return;
         }
+        if (pendingZoneCutRef.current) {
+          e.stopImmediatePropagation();
+          setPendingZoneCut(null);
+          return;
+        }
         if (
           fenceDraftRef.current.length > 0 ||
           landDraftRef.current.length > 0 ||
+          zoneDraftRef.current.length > 0 ||
           roadDraftRef.current.length > 0
         ) {
           e.stopImmediatePropagation();
           fenceDraftRef.current = [];
           appendFenceTargetRef.current = null;
           landDraftRef.current = [];
+          zoneDraftRef.current = [];
+          zoneStartAnchorRef.current = null;
           roadDraftRef.current = [];
           cadGuidesRef.current = { parallel: null, symmetry: null };
           setDraftCount(0);
@@ -1259,9 +1629,82 @@ export function BlueprintCanvas() {
         }
       }
 
+      // Named, colored interior Zones (drawn inside land boundary, underneath roads/stages/crowds)
+      const allZones = (layout.zones ?? []).filter((z) => z.points.length >= 3);
+      if (allZones.length > 0 && simLayers.areaZones) {
+        ctx.save();
+        for (const zone of allZones) {
+          const poly = zone.points;
+          const zoneSelected = selectedId === zone.id;
+          ctx.beginPath();
+          ctx.moveTo(offsetX + poly[0].x * scale, offsetY - poly[0].y * scale);
+          for (let i = 1; i < poly.length; i++) {
+            ctx.lineTo(offsetX + poly[i].x * scale, offsetY - poly[i].y * scale);
+          }
+          ctx.closePath();
+          ctx.fillStyle = hexToRgba(zone.color, zone.opacity ?? 0.16, '56, 189, 248');
+          ctx.fill();
+          ctx.setLineDash(zoneSelected ? [] : [5, 4]);
+          ctx.strokeStyle = zoneSelected ? '#ffffff' : hexToRgba(zone.color, 0.72, '56, 189, 248');
+          ctx.lineWidth = zoneSelected ? 2 : 1.3;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Centered Zone Name watermark
+          const c = polygonCentroid(poly);
+          const cx = offsetX + c.x * scale;
+          const cy = offsetY - c.y * scale;
+          const fontSize = Math.max(9, Math.min(14, scale * 2.1));
+          ctx.font = `700 ${Math.round(fontSize)}px ui-monospace, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = hexToRgba(zone.color, 0.88, '56, 189, 248');
+          ctx.fillText(zone.name.toUpperCase(), cx, cy);
+          if (mode === 'edit' && scale >= 2.2) {
+            ctx.font = '500 9px ui-monospace, monospace';
+            ctx.fillStyle = 'rgba(228, 228, 231, 0.55)';
+            ctx.fillText(`${Math.round(polygonArea(poly)).toLocaleString()} m²`, cx, cy + fontSize + 2);
+          }
+          ctx.textAlign = 'start';
+          ctx.textBaseline = 'alphabetic';
+
+          if (zoneSelected && isModifyMode) {
+            for (let i = 0; i < poly.length; i++) {
+              const a = poly[i];
+              const b = poly[(i + 1) % poly.length];
+              const px = offsetX + a.x * scale;
+              const py = offsetY - a.y * scale;
+              ctx.beginPath();
+              ctx.arc(px, py, 5.2, 0, Math.PI * 2);
+              ctx.fillStyle = '#ffffff';
+              ctx.fill();
+              ctx.strokeStyle = zone.color || '#38bdf8';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+
+              const mx = offsetX + ((a.x + b.x) / 2) * scale;
+              const my = offsetY - ((a.y + b.y) / 2) * scale;
+              ctx.beginPath();
+              ctx.arc(mx, my, 4.2, 0, Math.PI * 2);
+              ctx.fillStyle = '#252526';
+              ctx.fill();
+              ctx.strokeStyle = zone.color || '#38bdf8';
+              ctx.lineWidth = 1.3;
+              ctx.stroke();
+              ctx.fillStyle = '#e4e4e7';
+              ctx.font = '700 9.5px Inter, sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillText('+', mx, my + 3.2);
+              ctx.textAlign = 'start';
+            }
+          }
+        }
+        ctx.restore();
+      }
+
       // Roads / Walkways (2-pass seamless union with per-edge widths, strictly clipped to land boundaries!)
       const allRoads = (layout.roads ?? []).filter((rd) => rd.points.length >= 2);
-      if (allRoads.length > 0 && (mode !== 'simulate' || simLayers.roads)) {
+      if (allRoads.length > 0 && simLayers.roads) {
         ctx.save();
         // Clip roads strictly inside active land parcels so wide roads never spill outside the land boundary
         const clipLands = getLandPolys(layout);
@@ -1412,6 +1855,120 @@ export function BlueprintCanvas() {
         }
       }
 
+      // Active Zone Draft Preview (with live edge/node snap indicator)
+      if (mode === 'edit' && activeTool === 'zone') {
+        const hover = hoverWorldRef.current;
+        const snapTol = Math.max(1.2, 12 / scale);
+        const snap = hover ? snapToZoneAnchor(hover, layout, snapTol) : null;
+        const pts = zoneDraftRef.current;
+
+        if (pts.length > 0) {
+          const last = pts[pts.length - 1];
+          const crosses = snap != null && segmentCrossesAnyZone(last, snap.point, layout, pts);
+          ctx.beginPath();
+          ctx.moveTo(offsetX + pts[0].x * scale, offsetY - pts[0].y * scale);
+          for (let i = 1; i < pts.length; i++) {
+            ctx.lineTo(offsetX + pts[i].x * scale, offsetY - pts[i].y * scale);
+          }
+          if (snap) {
+            ctx.lineTo(offsetX + snap.point.x * scale, offsetY - snap.point.y * scale);
+          }
+          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = crosses ? '#ef4444' : '#a855f7';
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (crosses && snap) {
+            ctx.fillStyle = '#fca5a5';
+            ctx.font = '700 9px ui-monospace, monospace';
+            ctx.fillText(
+              'NO INTERSECTION',
+              offsetX + snap.point.x * scale + 10,
+              offsetY - snap.point.y * scale - 6,
+            );
+          }
+
+          for (const p of pts) {
+            ctx.beginPath();
+            ctx.arc(offsetX + p.x * scale, offsetY - p.y * scale, 4, 0, Math.PI * 2);
+            ctx.fillStyle = '#e9d5ff';
+            ctx.fill();
+            ctx.strokeStyle = '#9333ea';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+
+          if (pts.length >= 3) {
+            const sx = offsetX + pts[0].x * scale;
+            const sy = offsetY - pts[0].y * scale;
+            const nearStart =
+              snap != null && Math.hypot(snap.point.x - pts[0].x, snap.point.y - pts[0].y) <= Math.max(2.2, 14 / scale);
+            ctx.beginPath();
+            ctx.arc(sx, sy, nearStart ? 8.5 : 5.5, 0, Math.PI * 2);
+            ctx.strokeStyle = '#22c55e';
+            ctx.lineWidth = nearStart ? 2.4 : 1.5;
+            ctx.stroke();
+            if (nearStart) {
+              ctx.fillStyle = '#86efac';
+              ctx.font = '700 9px ui-monospace, monospace';
+              ctx.fillText('CLOSE ZONE', sx + 10, sy - 6);
+            }
+          }
+        }
+
+        if (snap && snap.snapped) {
+          const sx = offsetX + snap.point.x * scale;
+          const sy = offsetY - snap.point.y * scale;
+          const canBoundaryClose =
+            pts.length >= 1 &&
+            buildBothCutSides(pts, snap.point, layout, Math.max(1.8, 16 / scale)) != null;
+          ctx.beginPath();
+          ctx.arc(sx, sy, canBoundaryClose ? 8 : 6, 0, Math.PI * 2);
+          ctx.strokeStyle = canBoundaryClose ? '#22c55e' : '#38bdf8';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          if (canBoundaryClose) {
+            ctx.fillStyle = '#86efac';
+            ctx.font = '700 9px ui-monospace, monospace';
+            ctx.fillText('CUT & PICK COLOR', sx + 10, sy - 6);
+          }
+        }
+      }
+
+      // Live preview of BOTH sides of a pending Zone Cut (Side A & Side B)
+      const pCut = pendingZoneCutRef.current;
+      if (mode === 'edit' && pCut) {
+        const drawSide = (pts: Vec2[], color: string, label: string, enabled: boolean) => {
+          if (pts.length < 3) return;
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(offsetX + pts[0].x * scale, offsetY - pts[0].y * scale);
+          for (let i = 1; i < pts.length; i++) {
+            ctx.lineTo(offsetX + pts[i].x * scale, offsetY - pts[i].y * scale);
+          }
+          ctx.closePath();
+          ctx.fillStyle = hexToRgba(color, enabled ? 0.28 : 0.05, '56, 189, 248');
+          ctx.fill();
+          ctx.setLineDash(enabled ? [] : [5, 5]);
+          ctx.strokeStyle = enabled ? color : 'rgba(161, 161, 170, 0.45)';
+          ctx.lineWidth = enabled ? 2.4 : 1.2;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          const c = polygonCentroid(pts);
+          const cx = offsetX + c.x * scale;
+          const cy = offsetY - c.y * scale;
+          ctx.fillStyle = enabled ? '#ffffff' : 'rgba(200, 200, 208, 0.5)';
+          ctx.font = '700 12px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, cx, cy);
+          ctx.restore();
+        };
+        drawSide(pCut.sideA, pCut.colorA, `SIDE A · ${pCut.nameA}`, pCut.useA);
+        drawSide(pCut.sideB, pCut.colorB, `SIDE B · ${pCut.nameB}`, pCut.useB);
+      }
+
       // Top & left infinite ruler labels
       const fmtRuler = (v: number) => {
         const abs = Math.abs(v);
@@ -1432,7 +1989,7 @@ export function BlueprintCanvas() {
       const frame = simClient.latestFrame;
 
       // Advertised Spots & Fun Activities (distinct architectural icons + concentric attraction zones)
-      for (const ad of mode !== 'simulate' || simLayers.adSpots ? layout.ad_spots : []) {
+      for (const ad of simLayers.adSpots ? layout.ad_spots : []) {
         const cx = offsetX + ad.x * scale;
         const cy = offsetY - ad.y * scale;
         const selected = selectedSet.has(ad.id);
@@ -1461,7 +2018,7 @@ export function BlueprintCanvas() {
                       }
                     : { fill: 'rgba(16, 185, 129, 0.065)', stroke: 'rgba(52, 211, 153, 0.55)', inner: 'rgba(52, 211, 153, 0.22)', coreFill: 'rgba(16, 185, 129, 0.22)', coreStroke: '#34d399', accent: '#6ee7b7', label: '#a7f3d0' };
 
-        if ((showZones && simLayers.zones) || mode === 'edit') {
+        if ((showZones || mode === 'edit') && simLayers.zones) {
           ctx.beginPath();
           ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
           ctx.fillStyle = ad.active ? palette.fill : 'rgba(113, 113, 122, 0.035)';
@@ -1676,7 +2233,7 @@ export function BlueprintCanvas() {
       }
 
       // Guards (Tactical Diamond Schematic — dynamically patrolling in SIM Mode!)
-      for (let gi = 0; gi < (mode !== 'simulate' || simLayers.staff ? layout.guards.length : 0); gi++) {
+      for (let gi = 0; gi < (simLayers.staff ? layout.guards.length : 0); gi++) {
         const g = layout.guards[gi];
         const liveX =
           mode === 'simulate' && frame && frame.guardPositions.length >= (gi + 1) * 2
@@ -1828,7 +2385,7 @@ export function BlueprintCanvas() {
         const isPatrolMedic = g.role === 'medic_patrol';
         const isStaticMedic = g.role === 'medic_static';
         const isMedic = isAlarmMedic || isPatrolMedic || isStaticMedic;
-        if ((showZones && simLayers.zones) || mode === 'edit') {
+        if ((showZones || mode === 'edit') && simLayers.zones) {
           ctx.beginPath();
           ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
           ctx.fillStyle = isMedic ? 'rgba(244, 63, 94, 0.07)' : 'rgba(34, 211, 238, 0.06)';
@@ -2062,7 +2619,7 @@ export function BlueprintCanvas() {
       }
 
       // Stages (Modeled Shapes, Per-Corner Radii, Custom Extra Edges, Rotation, Resize)
-      for (const s of mode !== 'simulate' || simLayers.stages ? layout.stages : []) {
+      for (const s of simLayers.stages ? layout.stages : []) {
         const sw = s.width * scale;
         const sh = s.height * scale;
         const cx = offsetX + (s.x + s.width / 2) * scale;
@@ -2218,7 +2775,7 @@ export function BlueprintCanvas() {
         }
       }
 
-      for (const g of mode !== 'simulate' || simLayers.fences ? layout.gates : []) {
+      for (const g of simLayers.fences ? layout.gates : []) {
         const cx = offsetX + g.x * scale;
         const cy = offsetY - g.y * scale;
         const rot = g.rotation ?? 0;
@@ -2228,13 +2785,58 @@ export function BlueprintCanvas() {
         const isVipQ = g.kind === 'vip_entrance';
         const isExit = g.kind === 'exit';
         const isSpawn = g.kind === 'spawn';
-        const accent = isVipQ ? '#eab308' : isExit ? '#fb7185' : isSpawn ? '#38bdf8' : '#22c55e';
+        const isParking = g.kind === 'parking';
+        const accent = isVipQ
+          ? '#eab308'
+          : isExit
+            ? '#fb7185'
+            : isParking
+              ? '#60a5fa'
+              : isSpawn
+                ? '#38bdf8'
+                : '#22c55e';
 
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(-rot);
 
-        if (isSpawn) {
+        if (isParking) {
+          // Architectural Parking Lot pad with painted stall bays and bold P badge
+          const lotDepth = Math.max(18, Math.min(halfH * 0.9, scale * 6.5));
+          ctx.fillStyle = 'rgba(59, 130, 246, 0.14)';
+          ctx.beginPath();
+          ctx.roundRect(-lotDepth, -halfH, lotDepth * 2, halfH * 2, 4);
+          ctx.fill();
+          ctx.strokeStyle = selected ? '#ffffff' : accent;
+          ctx.lineWidth = selected ? 2 : 1.4;
+          ctx.stroke();
+
+          // Painted parking bay dividers along both sides of the lot
+          const bayStep = Math.max(8, scale * 2.4);
+          const stallLen = lotDepth * 0.48;
+          ctx.strokeStyle = 'rgba(147, 197, 253, 0.45)';
+          ctx.lineWidth = 1;
+          for (let by = -halfH + bayStep; by < halfH - bayStep * 0.4; by += bayStep) {
+            ctx.beginPath();
+            ctx.moveTo(-lotDepth + 2, by);
+            ctx.lineTo(-lotDepth + stallLen, by);
+            ctx.moveTo(lotDepth - 2, by);
+            ctx.lineTo(lotDepth - stallLen, by);
+            ctx.stroke();
+          }
+
+          // Centered blue P sign
+          const badgeR = Math.max(7, Math.min(11, lotDepth * 0.42));
+          ctx.fillStyle = selected ? '#ffffff' : '#2563eb';
+          ctx.beginPath();
+          ctx.roundRect(-badgeR, -badgeR, badgeR * 2, badgeR * 2, 3);
+          ctx.fill();
+          ctx.fillStyle = selected ? '#1e3a8a' : '#ffffff';
+          ctx.font = `700 ${Math.round(badgeR * 1.35)}px ui-sans-serif, system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('P', 0, 0.5);
+        } else if (isSpawn) {
           // Spawn Point: arrival pad with inward arrows (people appear here)
           const barW = Math.max(6, scale * 1.2);
           ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
@@ -2419,7 +3021,7 @@ export function BlueprintCanvas() {
       }
 
       // Fences (Schematic CAD Barrier Line + Post Ticks + Individual Selected Edge Highlight)
-      for (const f of mode !== 'simulate' || simLayers.fences ? layout.fences : []) {
+      for (const f of simLayers.fences ? layout.fences : []) {
         if (f.points.length < 2) continue;
         const selected = selectedSet.has(f.id);
         const singleSelected = selectedId === f.id;
@@ -3622,6 +4224,7 @@ export function BlueprintCanvas() {
         activeTool === 'fun_chill' ||
         activeTool === 'fun_custom' ||
         activeTool === 'gate_spawn' ||
+        activeTool === 'gate_parking' ||
         activeTool === 'gate_entrance' ||
         activeTool === 'gate_vip' ||
         activeTool === 'gate_exit' ||
@@ -4341,6 +4944,30 @@ export function BlueprintCanvas() {
         }
 
         // 0e. Selected Land Parcel corner & midpoint '+' handles (supports multiple lands!)
+        const selZone = (store.layout.zones ?? []).find((z) => z.id === store.selectedId);
+        if (selZone) {
+          const poly = selZone.points;
+          for (let i = 0; i < poly.length; i++) {
+            if (Math.hypot(rawPt.x - poly[i].x, rawPt.y - poly[i].y) <= handleTol) {
+              store.recordSnapshot();
+              draggingZoneVertexRef.current = { zoneId: selZone.id, vertexIdx: i };
+              return;
+            }
+          }
+          for (let i = 0; i < poly.length; i++) {
+            const a = poly[i];
+            const b = poly[(i + 1) % poly.length];
+            const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+            if (Math.hypot(rawPt.x - mid.x, rawPt.y - mid.y) <= handleTol) {
+              const nextPoly = [...poly];
+              nextPoly.splice(i + 1, 0, mid);
+              store.updateZone(selZone.id, { points: nextPoly }, true);
+              draggingZoneVertexRef.current = { zoneId: selZone.id, vertexIdx: i + 1 };
+              return;
+            }
+          }
+        }
+
         const selLandParcel = getLandPolys(store.layout).find((l) => l.id === store.selectedId);
         if (selLandParcel) {
           const poly = selLandParcel.points;
@@ -4717,6 +5344,77 @@ export function BlueprintCanvas() {
         setDraftCount(draft.length);
         break;
       }
+      case 'zone': {
+        if (e.detail >= 2 || pendingZoneCutRef.current) return;
+        const draft = zoneDraftRef.current;
+        const snapTol = Math.max(1.2, 12 / viewRef.current.scale);
+        const resolved = resolveDraftPoint(rawPt, draft, e.shiftKey, null);
+        const snap = snapToZoneAnchor(resolved, store.layout, snapTol);
+        const pt = snap.point;
+
+        // Zone edges & nodes must stay strictly inside or on the land boundary
+        if (!pointInOrOnAnyLand(pt.x, pt.y, store.layout)) {
+          return;
+        }
+
+        // 1. Close standalone node-to-node loop by clicking back on the starting node
+        if (
+          draft.length >= 3 &&
+          Math.hypot(pt.x - draft[0].x, pt.y - draft[0].y) <= Math.max(2.2, 14 / viewRef.current.scale)
+        ) {
+          if (!zonePolygonIntersectsExisting(draft, store.layout)) {
+            store.addZone([...draft]);
+            zoneDraftRef.current = [];
+            zoneStartAnchorRef.current = null;
+            setDraftCount(0);
+          }
+          return;
+        }
+
+        // Block any segment that crosses another zone edge or self-intersects
+        const prevPt = draft[draft.length - 1];
+        if (prevPt && segmentCrossesAnyZone(prevPt, pt, store.layout, draft)) {
+          return;
+        }
+
+        // 2. Always stop & split when connecting to another edge/node on the land or zone boundary!
+        if (draft.length >= 1 && snap.snapped && Math.hypot(pt.x - draft[0].x, pt.y - draft[0].y) > 1.0) {
+          const cut = buildBothCutSides(draft, pt, store.layout, Math.max(1.8, 16 / viewRef.current.scale));
+          if (cut) {
+            const validA = !zonePolygonIntersectsExisting(cut.sideA, store.layout, cut.replaceZoneId);
+            const validB = !zonePolygonIntersectsExisting(cut.sideB, store.layout, cut.replaceZoneId);
+            if (!validA && !validB) {
+              return;
+            }
+            const zCount = (store.layout.zones ?? []).length;
+            setPendingZoneCut({
+              sideA: cut.sideA,
+              sideB: cut.sideB,
+              replaceZoneId: cut.replaceZoneId,
+              useA: validA,
+              useB: validB,
+              nameA: `Zone ${zCount + 1}`,
+              nameB: `Zone ${zCount + 2}`,
+              colorA: ZONE_SWATCHES[zCount % ZONE_SWATCHES.length],
+              colorB: ZONE_SWATCHES[(zCount + 1) % ZONE_SWATCHES.length],
+            });
+            zoneDraftRef.current = [];
+            zoneStartAnchorRef.current = null;
+            setDraftCount(0);
+            return;
+          }
+        }
+
+        const last = draft[draft.length - 1];
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.35) {
+          if (draft.length === 0) {
+            zoneStartAnchorRef.current = snap.snapped ? snap : null;
+          }
+          draft.push(pt);
+          setDraftCount(draft.length);
+        }
+        break;
+      }
       case 'road': {
         // Roads can go under any object, but must stay inside the land boundary!
         if (e.detail >= 2) return;
@@ -4955,6 +5653,27 @@ export function BlueprintCanvas() {
           appendFenceTargetRef.current = null;
           setDraftCount(0);
         }
+        break;
+      }
+      case 'gate_parking': {
+        if (!pointInAnyLand(sitePt.x, sitePt.y, store.layout)) {
+          return;
+        }
+        const fittedParking = fitGateAtPoint(sitePt.x, sitePt.y, 18, 0, store.layout, 1);
+        if (!fittedParking) {
+          return;
+        }
+        const parkingCount = store.layout.gates.filter((g) => g.kind === 'parking').length;
+        store.addGate({
+          id: uid('parking'),
+          name: `Parking ${parkingCount + 1}`,
+          kind: 'parking',
+          x: sitePt.x,
+          y: sitePt.y,
+          width: fittedParking.width,
+          rotation: 0,
+          spawn_rate: 20,
+        });
         break;
       }
       case 'gate_spawn': {
@@ -5646,6 +6365,22 @@ export function BlueprintCanvas() {
       return;
     }
 
+    const zDrag = draggingZoneVertexRef.current;
+    if (zDrag !== null) {
+      const zone = (store.layout.zones ?? []).find((z) => z.id === zDrag.zoneId);
+      if (zone && zone.points[zDrag.vertexIdx]) {
+        const raw = clientToWorld(e.clientX, e.clientY, { snap: true, clampSite: false });
+        const snapTol = Math.max(1.0, 10 / viewRef.current.scale);
+        const snap = snapToZoneAnchor(raw, store.layout, snapTol);
+        const clamped = clampPointToLand(snap.point, store.layout);
+        const nextPoly = zone.points.map((p, idx) => (idx === zDrag.vertexIdx ? clamped : p));
+        if (!zonePolygonIntersectsExisting(nextPoly, store.layout, zone.id)) {
+          store.updateZone(zone.id, { points: nextPoly }, false);
+        }
+      }
+      return;
+    }
+
     const lDrag = draggingLandVertexRef.current;
     if (lDrag !== null) {
       const parcel = getLandPolys(store.layout).find((l) => l.id === lDrag.landId);
@@ -6278,6 +7013,7 @@ export function BlueprintCanvas() {
     draggingRoadVertexRef.current = null;
     draggingEdgeRef.current = null;
     draggingLandVertexRef.current = null;
+    draggingZoneVertexRef.current = null;
     draggingGuardWaypointRef.current = null;
     draggingWholeFenceRef.current = null;
   };
@@ -6525,6 +7261,174 @@ export function BlueprintCanvas() {
       )}
 
       {/* CAD Right-Click Context Menu for Nodes, Edges & Objects */}
+      {pendingZoneCut && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-40 w-[360px] rounded-md border border-[#3e3e46] bg-[#1f1f24]/98 backdrop-blur-md shadow-2xl p-3 text-xs text-[#e4e4e7] space-y-2.5 select-none"
+        >
+          <div className="flex items-center justify-between border-b border-[#323238] pb-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-white">
+              Zone Cut — Color Either Side
+            </span>
+            <button
+              type="button"
+              onClick={() => setPendingZoneCut(null)}
+              className="text-[11px] text-[#8a8a92] hover:text-white px-1"
+            >
+              ✕
+            </button>
+          </div>
+
+          {(
+            [
+              {
+                key: 'A' as const,
+                enabled: pendingZoneCut.useA,
+                name: pendingZoneCut.nameA,
+                color: pendingZoneCut.colorA,
+                area: Math.round(polygonArea(pendingZoneCut.sideA)),
+              },
+              {
+                key: 'B' as const,
+                enabled: pendingZoneCut.useB,
+                name: pendingZoneCut.nameB,
+                color: pendingZoneCut.colorB,
+                area: Math.round(polygonArea(pendingZoneCut.sideB)),
+              },
+            ] as const
+          ).map((side) => (
+            <div
+              key={side.key}
+              className={`rounded-sm border p-2 space-y-1.5 transition ${
+                side.enabled
+                  ? 'border-[#44444e] bg-[#16161a]'
+                  : 'border-[#2c2c32] bg-[#141416] opacity-55'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 cursor-pointer font-mono text-[11px] font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={side.enabled}
+                    onChange={(e) =>
+                      setPendingZoneCut((cur) =>
+                        cur
+                          ? side.key === 'A'
+                            ? { ...cur, useA: e.target.checked }
+                            : { ...cur, useB: e.target.checked }
+                          : cur,
+                      )
+                    }
+                    className="accent-sky-400"
+                  />
+                  <span>SIDE {side.key}</span>
+                  <span className="text-[10px] font-normal text-[#8e8e96]">
+                    ({side.area.toLocaleString()} m²)
+                  </span>
+                </label>
+                <input
+                  value={side.name}
+                  disabled={!side.enabled}
+                  onChange={(e) =>
+                    setPendingZoneCut((cur) =>
+                      cur
+                        ? side.key === 'A'
+                          ? { ...cur, nameA: e.target.value }
+                          : { ...cur, nameB: e.target.value }
+                        : cur,
+                    )
+                  }
+                  className="w-36 bg-[#222228] border border-[#3a3a42] rounded-sm px-1.5 py-0.5 text-[11px] text-white focus:outline-none focus:border-sky-400"
+                />
+              </div>
+              {side.enabled && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {ZONE_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch}
+                      type="button"
+                      onClick={() =>
+                        setPendingZoneCut((cur) =>
+                          cur
+                            ? side.key === 'A'
+                              ? { ...cur, colorA: swatch }
+                              : { ...cur, colorB: swatch }
+                            : cur,
+                        )
+                      }
+                      style={{ backgroundColor: swatch }}
+                      className={`w-4 h-4 rounded-sm border transition ${
+                        side.color.toLowerCase() === swatch
+                          ? 'border-white scale-110'
+                          : 'border-black/40 opacity-80 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    value={side.color}
+                    onChange={(e) =>
+                      setPendingZoneCut((cur) =>
+                        cur
+                          ? side.key === 'A'
+                            ? { ...cur, colorA: e.target.value }
+                            : { ...cur, colorB: e.target.value }
+                          : cur,
+                      )
+                    }
+                    className="w-5 h-4 rounded-sm bg-transparent border border-[#3e3e42] cursor-pointer"
+                  />
+                </div>
+              )}
+            </div>
+          ))}
+
+          <div className="flex justify-end gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={() => setPendingZoneCut(null)}
+              className="px-2.5 py-1 rounded-sm text-[11px] text-[#a0a0a8] hover:text-white hover:bg-[#2d2d34]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!pendingZoneCut.useA && !pendingZoneCut.useB}
+              onClick={() => {
+                const store = useFestivalStore.getState();
+                const canA =
+                  pendingZoneCut.useA &&
+                  !zonePolygonIntersectsExisting(
+                    pendingZoneCut.sideA,
+                    store.layout,
+                    pendingZoneCut.replaceZoneId,
+                  );
+                const canB =
+                  pendingZoneCut.useB &&
+                  !zonePolygonIntersectsExisting(
+                    pendingZoneCut.sideB,
+                    store.layout,
+                    pendingZoneCut.replaceZoneId,
+                  );
+                if (pendingZoneCut.replaceZoneId && (canA || canB)) {
+                  store.deleteZone(pendingZoneCut.replaceZoneId);
+                }
+                if (canA) {
+                  store.addZone(pendingZoneCut.sideA, pendingZoneCut.nameA.trim() || 'Zone A', pendingZoneCut.colorA);
+                }
+                if (canB) {
+                  store.addZone(pendingZoneCut.sideB, pendingZoneCut.nameB.trim() || 'Zone B', pendingZoneCut.colorB);
+                }
+                setPendingZoneCut(null);
+              }}
+              className="px-3 py-1 rounded-sm bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-[#0d1117] text-[11px] font-semibold transition"
+            >
+              Apply
+            </button>
+          </div>
+        </div>
+      )}
+
       {contextMenu && (
         <div
           style={{ left: Math.max(8, contextMenu.x), top: Math.max(8, contextMenu.y) }}
