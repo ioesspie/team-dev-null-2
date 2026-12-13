@@ -373,7 +373,13 @@ export const useLiveStore = create<LiveStoreState>((set, get) => {
           const res = await fetch(`${apiBase}/api/layout`, { cache: 'no-store' });
           if (res.ok) {
             const layout = (await res.json()) as FestivalLayout;
-            if (layout && Array.isArray(layout.stages)) {
+            const isBareStarterStub =
+              layout &&
+              layout.width <= 140 &&
+              Array.isArray(layout.stages) &&
+              layout.stages.length <= 1 &&
+              (!Array.isArray(layout.zones) || layout.zones.length === 0);
+            if (layout && Array.isArray(layout.stages) && !isBareStarterStub) {
               syncedLayout = layout;
             }
           }
