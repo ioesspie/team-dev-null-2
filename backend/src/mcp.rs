@@ -163,7 +163,8 @@ pub async fn handle_mcp_request(state: &AppState, req: JsonRpcRequest) -> JsonRp
         ),
         "resources/read" => {
             let uri = req.params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
-            let eng = state.engine.lock().unwrap();
+            let session = state.active_session();
+            let eng = session.engine.lock().unwrap();
             let text = match uri {
                 "hackstage://layout" => serde_json::to_string_pretty(&eng.layout).unwrap(),
                 "hackstage://telemetry" => serde_json::to_string_pretty(&eng.telemetry()).unwrap(),
@@ -323,6 +324,7 @@ pub fn tool_definitions() -> Value {
 }
 
 async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, String> {
+    let session = state.active_session();
     match name {
         "import_scheme_from_image" => {
             let req: PhotoImportRequest =
@@ -331,10 +333,10 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             let result = vision::import_scheme_from_image(req).await?;
             if apply {
                 {
-                    let mut eng = state.engine.lock().unwrap();
+                    let mut eng = session.engine.lock().unwrap();
                     eng.load_layout(result.layout.clone());
                 }
-                state.broadcast_layout_and_snapshot();
+                session.broadcast_layout_and_snapshot();
             }
             serde_json::to_string_pretty(&json!({
                 "applied": apply,
@@ -354,7 +356,7 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             .map_err(|e| e.to_string())
         }
         "get_layout" => {
-            let eng = state.engine.lock().unwrap();
+            let eng = session.engine.lock().unwrap();
             serde_json::to_string_pretty(&eng.layout).map_err(|e| e.to_string())
         }
         "set_layout" => {
@@ -363,10 +365,10 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             )
             .map_err(|e| e.to_string())?;
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.load_layout(layout);
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok("Layout updated and synced.".into())
         }
         "add_stage" => {
@@ -375,11 +377,11 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             )
             .map_err(|e| e.to_string())?;
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.layout.stages.push(stage);
                 eng.rebuild_navigation();
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok("Stage added.".into())
         }
         "add_fence" => {
@@ -388,11 +390,11 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             )
             .map_err(|e| e.to_string())?;
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.layout.fences.push(fence);
                 eng.rebuild_navigation();
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok("Fence added.".into())
         }
         "add_road" => {
@@ -401,11 +403,11 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             )
             .map_err(|e| e.to_string())?;
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.layout.roads.push(road);
                 eng.rebuild_navigation();
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok("Road added.".into())
         }
         "add_gate" => {
@@ -414,11 +416,11 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             )
             .map_err(|e| e.to_string())?;
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.layout.gates.push(gate);
                 eng.rebuild_navigation();
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok("Gate added.".into())
         }
         "add_land" => {
@@ -427,11 +429,11 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             )
             .map_err(|e| e.to_string())?;
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.layout.lands.push(land);
                 eng.rebuild_navigation();
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok("Land parcel added.".into())
         }
         "add_guard" => {
@@ -440,10 +442,10 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             )
             .map_err(|e| e.to_string())?;
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.layout.guards.push(guard);
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok("Guard added.".into())
         }
         "add_ad_spot" => {
@@ -452,11 +454,11 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
             )
             .map_err(|e| e.to_string())?;
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.layout.ad_spots.push(ad);
                 eng.rebuild_navigation();
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok("Advertised spot added.".into())
         }
         "update_ad_spot" => {
@@ -467,16 +469,16 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
                 .and_then(|v| v.as_f64())
                 .map(|v| v as f32);
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.update_ad_spot(id, active, pull);
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok(format!("Updated ad spot `{id}`."))
         }
         "remove_entity" => {
             let id = args.get("id").and_then(|v| v.as_str()).ok_or("Missing `id`")?;
             {
-                let mut eng = state.engine.lock().unwrap();
+                let mut eng = session.engine.lock().unwrap();
                 eng.layout.stages.retain(|s| s.id != id);
                 eng.layout.fences.retain(|f| f.id != id);
                 eng.layout.roads.retain(|r| r.id != id);
@@ -486,11 +488,11 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
                 eng.layout.lands.retain(|l| l.id != id);
                 eng.rebuild_navigation();
             }
-            state.broadcast_layout_and_snapshot();
+            session.broadcast_layout_and_snapshot();
             Ok(format!("Removed entity `{id}` (if present)."))
         }
         "get_telemetry" => {
-            let eng = state.engine.lock().unwrap();
+            let eng = session.engine.lock().unwrap();
             serde_json::to_string_pretty(&eng.telemetry()).map_err(|e| e.to_string())
         }
         "run_sim_snapshot" => {
@@ -500,7 +502,7 @@ async fn call_tool(state: &AppState, name: &str, args: Value) -> Result<String, 
                 .unwrap_or(15.0)
                 .clamp(1.0, 60.0) as f32;
             let layout = {
-                let eng = state.engine.lock().unwrap();
+                let eng = session.engine.lock().unwrap();
                 eng.layout.clone()
             };
             let mut sim = SimEngine::new(layout);

@@ -247,6 +247,7 @@ function loadSavedSession(): SavedSession | null {
 }
 
 export const EMBED_MAX_CROWD_SIZE = 800;
+export const HOSTED_MAX_CROWD_SIZE = 2000;
 
 export function isEmbedMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -257,14 +258,31 @@ export function isEmbedMode(): boolean {
   }
 }
 
+export function isHostedWebMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const host = window.location.hostname.toLowerCase();
+    return host === 'tidewatch.iancujelea.com' || host.endsWith('.iancujelea.com');
+  } catch {
+    return false;
+  }
+}
+
+export function getMaxCrowdSize(defaultMax = 5000): number {
+  if (isEmbedMode()) return EMBED_MAX_CROWD_SIZE;
+  if (isHostedWebMode()) return Math.min(defaultMax, HOSTED_MAX_CROWD_SIZE);
+  return defaultMax;
+}
+
 export function clampCrowdSizeForMode(size: number, defaultMax = 5000): number {
-  const max = isEmbedMode() ? EMBED_MAX_CROWD_SIZE : defaultMax;
+  const max = getMaxCrowdSize(defaultMax);
   return Math.max(10, Math.min(max, Math.round(size)));
 }
 
 function clampLayoutForMode(layout: FestivalLayout): FestivalLayout {
-  if (isEmbedMode() && layout.config.target_crowd_size > EMBED_MAX_CROWD_SIZE) {
-    layout.config.target_crowd_size = EMBED_MAX_CROWD_SIZE;
+  const max = getMaxCrowdSize(5000);
+  if (layout.config.target_crowd_size > max) {
+    layout.config.target_crowd_size = max;
   }
   return layout;
 }
@@ -297,7 +315,7 @@ export function createEmptyLayout(): FestivalLayout {
 
 const embeddedOnBoot = isEmbedMode();
 const savedSession = embeddedOnBoot ? null : loadSavedSession();
-const initialLayout = savedSession ? savedSession.layout : createEmptyLayout();
+const initialLayout = clampLayoutForMode(savedSession ? savedSession.layout : createEmptyLayout());
 
 function commit(state: FestivalState, nextLayout: FestivalLayout): Partial<FestivalState> {
   const past = [...state.past.slice(-29), deepClone(state.layout)];

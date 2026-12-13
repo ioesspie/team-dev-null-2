@@ -8,7 +8,7 @@ import { TidewatchLogo } from './components/TidewatchLogo';
 import { ToolPalette } from './components/ToolPalette';
 import { TopBar } from './components/TopBar';
 import { saveRecentProject } from './services/recents';
-import { simClient } from './services/simClient';
+import { simClient, type SessionLimitInfo } from './services/simClient';
 import { isEmbedMode, SESSION_STORAGE_KEY, useFestivalStore } from './store/useFestivalStore';
 
 export default function App() {
@@ -18,6 +18,7 @@ export default function App() {
   const connected = useFestivalStore((s) => s.connected);
   const telemetry = useFestivalStore((s) => s.telemetry);
   const [booting, setBooting] = useState(!embedded);
+  const [sessionLimit, setSessionLimit] = useState<SessionLimitInfo | null>(null);
 
   useEffect(() => {
     if (embedded) {
@@ -51,6 +52,9 @@ export default function App() {
     const unsubLayout = simClient.onLayoutSync((layout) => {
       useFestivalStore.getState().syncLayoutFromServer(layout);
     });
+    const unsubLimit = simClient.onSessionLimit((info) => {
+      setSessionLimit(info);
+    });
 
     simClient.connect();
 
@@ -58,6 +62,7 @@ export default function App() {
       unsubStatus();
       unsubTel();
       unsubLayout();
+      unsubLimit();
     };
   }, []);
 
@@ -449,16 +454,35 @@ export default function App() {
         {mode === 'edit' ? <InspectorPanel /> : <TelemetryPanel />}
 
         {showSimLoading && (
-          <div className="absolute inset-0 z-40 bg-[#09090B]/88 backdrop-blur-sm flex flex-col items-center justify-center gap-2.5 select-none">
+          <div className="absolute inset-0 z-40 bg-[#09090B]/88 backdrop-blur-sm flex flex-col items-center justify-center gap-2.5 select-none px-4 text-center">
             <TidewatchLogo className="w-8 h-8 text-white animate-pulse" />
-            <div className="text-xs font-mono tracking-wider text-white">
-              {connected ? 'INITIALIZING SIMULATION…' : 'CONNECTING TO RUST ENGINE…'}
-            </div>
-            <div className="text-[10px] font-mono text-[#8a8a8e]">
-              {connected
-                ? 'Building flow fields & crowd physics'
-                : 'Waiting for ws://localhost:3001/ws/sim'}
-            </div>
+            {sessionLimit ? (
+              <>
+                <div className="text-xs font-mono tracking-wider text-amber-300">
+                  SIMULATION SLOTS FULL ({sessionLimit.activeSessions} / {sessionLimit.maxSessions})
+                </div>
+                <div className="text-[11px] font-mono text-[#a1a1aa] max-w-md">
+                  {sessionLimit.message} Retrying automatically…
+                </div>
+                <button
+                  onClick={() => simClient.retryNow()}
+                  className="mt-1 px-3 py-1 rounded-sm bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-mono text-white transition"
+                >
+                  Retry Now
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="text-xs font-mono tracking-wider text-white">
+                  {connected ? 'INITIALIZING SIMULATION…' : 'CONNECTING TO RUST ENGINE…'}
+                </div>
+                <div className="text-[10px] font-mono text-[#8a8a8e]">
+                  {connected
+                    ? 'Building flow fields & crowd physics'
+                    : 'Waiting for simulation engine connection'}
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>

@@ -1415,37 +1415,40 @@ pub struct AdsQuery {
 
 /// Ensure at least one snapshot exists in history (for paused t=0 state) and get nearest.
 fn get_or_capture_snapshot(state: &AppState, requested_t: Option<f64>) -> LiveSnapshot {
-    let version = state.venue_version();
+    let session = state.active_session();
+    let version = session.venue_version();
     {
-        let hist = state.live_history.lock().unwrap();
+        let hist = session.live_history.lock().unwrap();
         if let Some(snap) = hist.nearest(requested_t) {
             return snap.clone();
         }
     }
-    let eng = state.engine.lock().unwrap();
-    let mut hist = state.live_history.lock().unwrap();
+    let eng = session.engine.lock().unwrap();
+    let mut hist = session.live_history.lock().unwrap();
     let cv = hist.venue_cached(&eng, version);
     capture_snapshot_cached(&eng, &cv, None)
 }
 
 pub async fn get_venue(State(state): State<AppState>) -> Json<VenueDto> {
-    let version = state.venue_version();
+    let session = state.active_session();
+    let version = session.venue_version();
     {
-        let hist = state.live_history.lock().unwrap();
+        let hist = session.live_history.lock().unwrap();
         if let Some(cv) = &hist.cached_venue {
             if cv.version == version {
                 return Json(cv.venue.clone());
             }
         }
     }
-    let eng = state.engine.lock().unwrap();
-    let mut hist = state.live_history.lock().unwrap();
+    let eng = session.engine.lock().unwrap();
+    let mut hist = session.live_history.lock().unwrap();
     let cv = hist.venue_cached(&eng, version);
     Json(cv.venue.clone())
 }
 
 pub async fn get_timeline(State(state): State<AppState>) -> Json<Vec<f64>> {
-    let hist = state.live_history.lock().unwrap();
+    let session = state.active_session();
+    let hist = session.live_history.lock().unwrap();
     if hist.frames.is_empty() {
         return Json(vec![0.0]);
     }
@@ -1454,11 +1457,12 @@ pub async fn get_timeline(State(state): State<AppState>) -> Json<Vec<f64>> {
 }
 
 pub async fn get_timeline_summary(State(state): State<AppState>) -> Json<Vec<TimelineSparkPointDto>> {
-    let hist = state.live_history.lock().unwrap();
+    let session = state.active_session();
+    let hist = session.live_history.lock().unwrap();
     if hist.frames.is_empty() {
         drop(hist);
-        let version = state.venue_version();
-        let eng = state.engine.lock().unwrap();
+        let version = session.venue_version();
+        let eng = session.engine.lock().unwrap();
         let snap = capture_snapshot(&eng, version, None);
         return Json(vec![TimelineSparkPointDto {
             t: snap.t,
@@ -1501,8 +1505,9 @@ pub async fn get_density(
 pub async fn get_density_predict_median(
     State(state): State<AppState>,
 ) -> Json<DensityResponseDto> {
+    let session = state.active_session();
     let (base_layout, base_t) = {
-        let eng = state.engine.lock().unwrap();
+        let eng = session.engine.lock().unwrap();
         (eng.layout.clone(), eng.sim_time_sec)
     };
 
@@ -1596,8 +1601,9 @@ pub async fn post_incident(
     Json(body): Json<IncidentBody>,
 ) -> Json<RouteResponseDto> {
     let snap = get_or_capture_snapshot(&state, body.t);
-    let version = state.venue_version();
-    let eng = state.engine.lock().unwrap();
+    let session = state.active_session();
+    let version = session.venue_version();
+    let eng = session.engine.lock().unwrap();
     let response_t = body.t.unwrap_or(snap.t);
     let route = solve_emergency_routes(
         &eng,
@@ -1636,8 +1642,9 @@ pub async fn get_route(
         .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid y coordinate.".to_string()))?;
 
     let snap = get_or_capture_snapshot(&state, q.t);
-    let version = state.venue_version();
-    let eng = state.engine.lock().unwrap();
+    let session = state.active_session();
+    let version = session.venue_version();
+    let eng = session.engine.lock().unwrap();
     let response_t = q.t.unwrap_or(snap.t);
     let route = solve_emergency_routes(
         &eng,
@@ -1655,9 +1662,10 @@ pub async fn get_ads(
     State(state): State<AppState>,
     Query(q): Query<AdsQuery>,
 ) -> Json<Vec<AdZoneMetricsDto>> {
-    let version = state.venue_version();
+    let session = state.active_session();
+    let version = session.venue_version();
     let venue = {
-        let hist = state.live_history.lock().unwrap();
+        let hist = session.live_history.lock().unwrap();
         if let Some(cv) = &hist.cached_venue {
             if cv.version == version {
                 Some(cv.venue.clone())
@@ -1669,13 +1677,13 @@ pub async fn get_ads(
         }
     }
     .unwrap_or_else(|| {
-        let eng = state.engine.lock().unwrap();
-        let mut hist = state.live_history.lock().unwrap();
+        let eng = session.engine.lock().unwrap();
+        let mut hist = session.live_history.lock().unwrap();
         hist.venue_cached(&eng, version).venue.clone()
     });
 
     let snapshots: Vec<LiveSnapshot> = {
-        let hist = state.live_history.lock().unwrap();
+        let hist = session.live_history.lock().unwrap();
         let from_t = q.from.unwrap_or(0.0);
         let to_t = q.to.unwrap_or(f64::INFINITY);
         let filtered: Vec<LiveSnapshot> = hist
@@ -1692,7 +1700,7 @@ pub async fn get_ads(
             hist.frames.iter().cloned().collect()
         } else {
             drop(hist);
-            let eng = state.engine.lock().unwrap();
+            let eng = session.engine.lock().unwrap();
             vec![capture_snapshot(&eng, version, None)]
         }
     };

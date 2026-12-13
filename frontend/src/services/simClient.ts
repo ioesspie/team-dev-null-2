@@ -11,7 +11,17 @@ type TelemetryListener = (telemetry: TelemetrySnapshot) => void;
 type LayoutSyncListener = (layout: FestivalLayout) => void;
 type StatusListener = (connected: boolean) => void;
 
+export interface SessionLimitInfo {
+  activeSessions: number;
+  maxSessions: number;
+  message: string;
+}
+
+type SessionLimitListener = (info: SessionLimitInfo | null) => void;
+
 const EMBED_MAX_CROWD_SIZE = 800;
+const HOSTED_MAX_CROWD_SIZE = 2000;
+const SIM_SESSION_KEY = 'tidewatch.simSessionId.v1';
 
 function isEmbedSimMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -22,14 +32,55 @@ function isEmbedSimMode(): boolean {
   }
 }
 
+function isHostedWebSimMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const host = window.location.hostname.toLowerCase();
+    return host === 'tidewatch.iancujelea.com' || host.endsWith('.iancujelea.com');
+  } catch {
+    return false;
+  }
+}
+
+function getClientMaxCrowdSize(): number | null {
+  if (isEmbedSimMode()) return EMBED_MAX_CROWD_SIZE;
+  if (isHostedWebSimMode()) return HOSTED_MAX_CROWD_SIZE;
+  return null;
+}
+
 function clampSimConfig(config: SimConfig): SimConfig {
-  if (isEmbedSimMode() && config.target_crowd_size > EMBED_MAX_CROWD_SIZE) {
-    return { ...config, target_crowd_size: EMBED_MAX_CROWD_SIZE };
+  const max = getClientMaxCrowdSize();
+  if (max !== null && config.target_crowd_size > max) {
+    return { ...config, target_crowd_size: max };
   }
   return config;
 }
 
+function getOrCreateSimSessionId(): string {
+  if (typeof window === 'undefined') return 'default';
+  try {
+    const existing = window.sessionStorage.getItem(SIM_SESSION_KEY);
+    if (existing && existing.length > 0 && existing.length <= 64) {
+      return existing;
+    }
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `s_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
+        : `s_${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36).slice(-4)}`;
+    window.sessionStorage.setItem(SIM_SESSION_KEY, generated);
+    return generated;
+  } catch {
+    return `s_${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
+
 const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:3001/ws/sim';
+
+function buildWsUrlWithSession(): string {
+  const sessionId = getOrCreateSimSessionId();
+  const sep = WS_URL.includes('?') ? '&' : '?';
+  return `${WS_URL}${sep}session=${encodeURIComponent(sessionId)}`;
+}
 
 export class SimClient {
   private ws: WebSocket | null = null;
@@ -38,6 +89,8 @@ export class SimClient {
   private telemetryListeners = new Set<TelemetryListener>();
   private layoutSyncListeners = new Set<LayoutSyncListener>();
   private statusListeners = new Set<StatusListener>();
+  private sessionLimitListeners = new Set<SessionLimitListener>();
+  private lastSessionLimit: SessionLimitInfo | null = null;
   public latestFrame: SimFrame | null = null;
   public prevFrame: SimFrame | null = null;
   public frameTimestamp = 0;
@@ -47,7 +100,7 @@ export class SimClient {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
-    const ws = new WebSocket(WS_URL);
+    const ws = new WebSocket(buildWsUrlWithSession());
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
@@ -59,7 +112,8 @@ export class SimClient {
       this.statusListeners.forEach((cb) => cb(false));
       this.ws = null;
       if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = window.setTimeout(() => this.connect(), 1500);
+      const retryMs = this.lastSessionLimit ? 4000 : 1500;
+      this.reconnectTimer = window.setTimeout(() => this.connect(), retryMs);
     };
 
     ws.onerror = () => {
@@ -68,6 +122,10 @@ export class SimClient {
 
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
+        if (this.lastSessionLimit) {
+          this.lastSessionLimit = null;
+          this.sessionLimitListeners.forEach((cb) => cb(null));
+        }
         const frame = decodeBinaryFrame(ev.data);
         if (frame) {
           const now = performance.now();
@@ -86,15 +144,38 @@ export class SimClient {
         try {
           const msg = JSON.parse(ev.data);
           if (msg.type === 'telemetry' && msg.data) {
+            if (this.lastSessionLimit) {
+              this.lastSessionLimit = null;
+              this.sessionLimitListeners.forEach((cb) => cb(null));
+            }
             this.telemetryListeners.forEach((cb) => cb(msg.data as TelemetrySnapshot));
           } else if (msg.type === 'layout_sync' && msg.layout) {
             this.layoutSyncListeners.forEach((cb) => cb(msg.layout as FestivalLayout));
+          } else if (msg.type === 'session_limit_reached') {
+            const info: SessionLimitInfo = {
+              activeSessions: Number(msg.active_sessions) || 3,
+              maxSessions: Number(msg.max_sessions) || 3,
+              message:
+                typeof msg.message === 'string'
+                  ? msg.message
+                  : 'All 3 concurrent simulation slots are currently in use. Please try again shortly.',
+            };
+            this.lastSessionLimit = info;
+            this.sessionLimitListeners.forEach((cb) => cb(info));
           }
         } catch {
           // ignore malformed messages
         }
       }
     };
+  }
+
+  retryNow() {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.connect();
   }
 
   private send(payload: unknown) {
@@ -104,7 +185,7 @@ export class SimClient {
   }
 
   loadLayout(layout: FestivalLayout) {
-    const safeLayout = isEmbedSimMode()
+    const safeLayout = getClientMaxCrowdSize() !== null
       ? { ...layout, config: clampSimConfig(layout.config) }
       : layout;
     this.send({ type: 'load_layout', layout: safeLayout });
@@ -179,6 +260,16 @@ export class SimClient {
     this.statusListeners.add(cb);
     return () => {
       this.statusListeners.delete(cb);
+    };
+  }
+
+  onSessionLimit(cb: SessionLimitListener) {
+    this.sessionLimitListeners.add(cb);
+    if (this.lastSessionLimit) {
+      cb(this.lastSessionLimit);
+    }
+    return () => {
+      this.sessionLimitListeners.delete(cb);
     };
   }
 }

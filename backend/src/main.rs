@@ -538,12 +538,18 @@ fn open_browser(url: &str) {
     }
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok", "service": "tidewatch-backend" }))
+async fn health(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "service": "tidewatch-backend",
+        "active_sessions": state.active_session_count(),
+        "max_sessions": ws::MAX_CONCURRENT_SESSIONS,
+    }))
 }
 
 async fn get_layout(State(state): State<AppState>) -> Json<FestivalLayout> {
-    let eng = state.engine.lock().unwrap();
+    let session = state.active_session();
+    let eng = session.engine.lock().unwrap();
     Json(eng.layout.clone())
 }
 
@@ -565,11 +571,12 @@ async fn import_photo_handler(
     match vision::import_scheme_from_image(req).await {
         Ok(result) => {
             if apply {
+                let session = state.active_session();
                 {
-                    let mut eng = state.engine.lock().unwrap();
+                    let mut eng = session.engine.lock().unwrap();
                     eng.load_layout(result.layout.clone());
                 }
-                state.broadcast_layout_and_snapshot();
+                session.broadcast_layout_and_snapshot();
             }
             Ok(Json(json!({
                 "applied": apply,
