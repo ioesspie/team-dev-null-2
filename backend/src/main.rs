@@ -104,13 +104,32 @@ async fn main() {
     println!("  MCP HTTP:      http://localhost:3001/mcp");
     println!("  Photo Import:  http://localhost:3001/api/import-photo");
 
+    // Always clear any existing process (IPv4 or IPv6) holding port 3001 before binding
+    if std::net::TcpStream::connect_timeout(
+        &"127.0.0.1:3001".parse().unwrap(),
+        std::time::Duration::from_millis(120),
+    )
+    .is_ok()
+        || std::net::TcpStream::connect_timeout(
+            &"[::1]:3001".parse().unwrap(),
+            std::time::Duration::from_millis(120),
+        )
+        .is_ok()
+    {
+        eprintln!("Port 3001 is already in use. Killing existing listener on :3001...");
+        request_existing_shutdown();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        force_free_port(3001);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(err) => {
-            eprintln!("Port 3001 is already in use ({err}). Requesting previous Tidewatch instance to yield...");
-            request_existing_shutdown();
+            eprintln!("Port 3001 still busy ({err}). Force-clearing :3001...");
+            force_free_port(3001);
             let mut rebound = None;
-            for _ in 0..12 {
+            for _ in 0..20 {
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 if let Ok(l) = tokio::net::TcpListener::bind(addr).await {
                     rebound = Some(l);
@@ -120,7 +139,7 @@ async fn main() {
             match rebound {
                 Some(l) => l,
                 None => {
-                    eprintln!("Port 3001 remained busy. Opening existing Tidewatch Studio...");
+                    eprintln!("Port 3001 remained busy after cleanup. Opening http://localhost:3001/...");
                     if web_root.is_some() {
                         maybe_spawn_statistics_server();
                     }
@@ -162,6 +181,51 @@ fn request_existing_shutdown() {
         let _ = stream.write_all(
             b"POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         );
+    }
+}
+
+fn force_free_port(port: u16) {
+    let my_pid = std::process::id();
+    #[cfg(unix)]
+    {
+        let port_arg = format!("-iTCP:{port}");
+        for lsof_bin in ["/usr/sbin/lsof", "/usr/bin/lsof", "lsof"] {
+            if let Ok(out) = std::process::Command::new(lsof_bin)
+                .args(["-t", "-sTCP:LISTEN", &port_arg])
+                .output()
+            {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    for line in text.lines() {
+                        if let Ok(pid) = line.trim().parse::<u32>() {
+                            if pid != my_pid {
+                                let _ = std::process::Command::new("/bin/kill")
+                                    .args(["-9", &pid.to_string()])
+                                    .status();
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        // Fallback on minimal Linux containers without lsof
+        let _ = std::process::Command::new("fuser")
+            .args(["-k", "-9", &format!("{port}/tcp")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let ps = format!(
+            "Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ if ($_.OwningProcess -ne {my_pid}) {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }} }}"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     }
 }
 
@@ -258,8 +322,10 @@ fn maybe_spawn_statistics_server() {
     let Some(stats_dir) = resolve_statistics_root() else {
         return;
     };
+    // Kill any stale server holding :8000 so we always launch our up-to-date Safety AI backend
     if std::net::TcpStream::connect("127.0.0.1:8000").is_ok() {
-        return;
+        force_free_port(8000);
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
     std::thread::spawn(move || {
         // Always put .venv & runtime_data in a writable user data directory
