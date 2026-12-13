@@ -263,8 +263,8 @@ export class LiveSource implements DensitySource {
     }
   }
 
-  private async fetchRustDensityAt(tSec: number): Promise<DensityTick> {
-    const url = `${this.baseUrl}/density?t=${encodeURIComponent(String(tSec))}`;
+  private async fetchRustDensityAt(tSec: number, base = this.baseUrl): Promise<DensityTick> {
+    const url = `${base}/density?t=${encodeURIComponent(String(tSec))}`;
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
     const ct = res.headers.get('content-type') ?? '';
@@ -322,29 +322,67 @@ export class LiveSource implements DensitySource {
     return tick;
   }
 
+  private getFallbackBaseUrls(): string[] {
+    const urls: string[] = [];
+    if (typeof window !== 'undefined' && window.location?.origin?.startsWith('http')) {
+      const origin = window.location.origin.replace(/\/+$/, '');
+      if (origin && origin !== this.baseUrl) urls.push(origin);
+    }
+    if (this.baseUrl !== 'http://localhost:3001' && !urls.includes('http://localhost:3001')) {
+      urls.push('http://localhost:3001');
+    }
+    return urls;
+  }
+
   async getTick(tick: number): Promise<DensityTick> {
     const cached = this.history.get(tick);
     if (cached) return cached;
     try {
-      return await this.fetchRustDensityAt(tick);
+      return await this.fetchRustDensityAt(tick, this.baseUrl);
     } catch {
-      return this.fetchEndpoint(`${this.baseUrl}/density/${tick}`);
+      try {
+        return await this.fetchEndpoint(`${this.baseUrl}/density/${tick}`);
+      } catch (primaryErr) {
+        for (const fb of this.getFallbackBaseUrls()) {
+          try {
+            return await this.fetchRustDensityAt(tick, fb);
+          } catch {
+            // try next fallback
+          }
+        }
+        throw primaryErr;
+      }
     }
   }
 
   async getLatestTick(): Promise<DensityTick> {
-    try {
-      const tlRes = await fetch(`${this.baseUrl}/timeline`);
-      if (tlRes.ok) {
-        const tlJson = (await tlRes.json()) as number[] | { timestamps?: number[] };
-        const arr = Array.isArray(tlJson) ? tlJson : tlJson.timestamps ?? [];
-        const latestT = arr.length > 0 ? arr[arr.length - 1] : 0;
-        return await this.fetchRustDensityAt(latestT);
+    const tryRustTimeline = async (base: string): Promise<DensityTick | null> => {
+      try {
+        const tlRes = await fetch(`${base}/timeline`);
+        if (tlRes.ok) {
+          const tlJson = (await tlRes.json()) as number[] | { timestamps?: number[] };
+          const arr = Array.isArray(tlJson) ? tlJson : tlJson.timestamps ?? [];
+          const latestT = arr.length > 0 ? arr[arr.length - 1] : 0;
+          return await this.fetchRustDensityAt(latestT, base);
+        }
+      } catch {
+        // not available on this base
       }
-    } catch {
-      // Fallback to legacy /density/latest contract
+      return null;
+    };
+
+    const primaryRust = await tryRustTimeline(this.baseUrl);
+    if (primaryRust) return primaryRust;
+
+    try {
+      return await this.fetchEndpoint(`${this.baseUrl}/density/latest`);
+    } catch (primaryErr) {
+      for (const fb of this.getFallbackBaseUrls()) {
+        const fbRust = await tryRustTimeline(fb);
+        if (fbRust) return fbRust;
+      }
+      throw primaryErr;
     }
-    return this.fetchEndpoint(`${this.baseUrl}/density/latest`);
   }
 
   dispose(): void {
