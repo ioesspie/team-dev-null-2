@@ -370,7 +370,7 @@ export function TopBar() {
           </div>
 
           <label
-            title="Target number of attendees to spawn"
+            title={`Target number of attendees to spawn (max ${getMaxCrowdSize(5000)})`}
             className="flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-[#161618] border border-[#34343a] text-[10px] text-[#a0a0a6] shrink-0"
           >
             <span>Ppl</span>
@@ -382,9 +382,23 @@ export function TopBar() {
               value={layout.config.target_crowd_size}
               onChange={(e) => {
                 const maxPpl = getMaxCrowdSize(5000);
-                const val = Math.max(10, Math.min(maxPpl, Number(e.target.value) || 10));
+                const raw = Number(e.target.value);
+                const val = Math.max(10, Math.min(maxPpl, Number.isFinite(raw) ? raw : 10));
+                if (raw > maxPpl) {
+                  e.currentTarget.value = String(val);
+                }
                 updateConfig({ target_crowd_size: val });
                 simClient.updateConfig({ ...layout.config, target_crowd_size: val });
+              }}
+              onBlur={(e) => {
+                const maxPpl = getMaxCrowdSize(5000);
+                const raw = Number(e.target.value);
+                const val = Math.max(10, Math.min(maxPpl, Number.isFinite(raw) ? raw : 10));
+                e.currentTarget.value = String(val);
+                if (val !== layout.config.target_crowd_size) {
+                  updateConfig({ target_crowd_size: val });
+                  simClient.updateConfig({ ...layout.config, target_crowd_size: val });
+                }
               }}
               className="w-11 bg-transparent text-white font-mono text-[10px] text-right focus:outline-none"
             />
