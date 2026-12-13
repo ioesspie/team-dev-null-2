@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
-  Info,
   Maximize2,
-  TrendingUp,
+  SlidersHorizontal,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -45,15 +44,16 @@ interface BusinessAdsViewProps {
   liveSyncTick?: number;
   sampleOverride?: boolean;
   liveSimSource?: LiveSimSource;
+  directWheelZoom?: boolean;
 }
 
 type SortKey = 'price_index' | 'price_eur' | 'person_minutes' | 'share';
 
 const TIME_WINDOWS: { id: string; label: string; fromT: number; toT: number }[] = [
-  { id: 'full', label: 'Full Evening (20:00–23:30)', fromT: 0, toT: 210 * 60 },
-  { id: 'warmup', label: 'Warm-up (20:00–21:00)', fromT: 0, toT: 60 * 60 },
-  { id: 'headliner', label: 'Headliner Peak (21:15–22:15)', fromT: 75 * 60, toT: 135 * 60 },
-  { id: 'late', label: 'Late Coast (22:15–23:30)', fromT: 135 * 60, toT: 210 * 60 },
+  { id: 'full', label: 'Full Night', fromT: 0, toT: 210 * 60 },
+  { id: 'warmup', label: 'Warm-up', fromT: 0, toT: 60 * 60 },
+  { id: 'headliner', label: 'Headliner', fromT: 75 * 60, toT: 135 * 60 },
+  { id: 'late', label: 'Late Coast', fromT: 135 * 60, toT: 210 * 60 },
 ];
 
 const AD_LAYERS: LayerVisibility = {
@@ -71,11 +71,13 @@ export function BusinessAdsView({
   liveSyncTick = 0,
   sampleOverride = false,
   liveSimSource = 'simulator-mock',
+  directWheelZoom = false,
 }: BusinessAdsViewProps) {
   const viewportRef = useRef<SpatialViewportHandle>(null);
 
   const [fromT, setFromT] = useState<number>(0);
   const [toT, setToT] = useState<number>(210 * 60);
+  const [showCustomRange, setShowCustomRange] = useState<boolean>(false);
   const [adData, setAdData] = useState<AdZoneMetrics[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,7 +90,6 @@ export function BusinessAdsView({
     const controller = new AbortController();
     setError(null);
 
-    // LIVE mode with local Sample Overwrite -> offline MockApiAdapter
     if (dataMode === 'live' && sampleOverride) {
       getApiAdapter('mock')
         .getAds(fromT, toT, controller.signal)
@@ -102,7 +103,6 @@ export function BusinessAdsView({
       return () => controller.abort();
     }
 
-    // LIVE mode with Simulator venue JSON + generated mock simulation
     if (dataMode === 'live' && liveSimSource === 'simulator-mock') {
       if (venue) {
         hasLoadedOnceRef.current = true;
@@ -168,7 +168,7 @@ export function BusinessAdsView({
     () =>
       [...adData]
         .sort((a, b) => b.price_index - a.price_index)
-        .slice(0, 8)
+        .slice(0, 7)
         .map((r) => ({
           name: r.zone_name.replace('Coastal ', '').replace(' Plaza', ''),
           price_index: r.price_index,
@@ -188,90 +188,95 @@ export function BusinessAdsView({
 
   if (!venue) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-[#0C0C0E] text-zinc-400 font-mono text-xs">
-        Waiting for venue geometry...
+      <div className="flex-1 flex items-center justify-center bg-[#09090B] text-zinc-400 font-mono text-xs">
+        Loading venue insights…
       </div>
     );
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#0C0C0E] overflow-hidden">
-      {/* Sub-header Bar: Embedded Frame Toolbar + Window Filters */}
-      <div className="shrink-0 bg-[#141416] border-b border-white/[0.08] px-3.5 py-2 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 flex-wrap">
-          <div className="flex items-center gap-2">
-            <span className="flex items-center gap-1.5 mr-0.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-white/[0.12]" />
-              <span className="w-2.5 h-2.5 rounded-full bg-white/[0.12]" />
-              <span className="w-2.5 h-2.5 rounded-full bg-white/[0.12]" />
-            </span>
-            <TrendingUp className="w-3.5 h-3.5 text-orange-400" />
-            <span className="text-xs font-medium text-zinc-200 tracking-tight">
-              Ad Valuation Workspace
-            </span>
-          </div>
-          <span className="h-4 w-px bg-white/[0.08]" />
-          <div className="flex items-center gap-1 p-0.5 rounded-md bg-[#0C0C0E] border border-white/[0.08]">
-            {TIME_WINDOWS.map((w) => {
-              const active = fromT === w.fromT && toT === w.toT;
-              return (
-                <button
-                  key={w.id}
-                  type="button"
-                  onClick={() => {
-                    setFromT(w.fromT);
-                    setToT(w.toT);
-                  }}
-                  className={`px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-[#09090B]'
-                      : 'text-zinc-400 hover:text-zinc-100'
-                  }`}
-                >
-                  {w.label}
-                </button>
-              );
-            })}
-          </div>
+    <div className="flex-1 flex flex-col min-h-0 bg-[#09090B] overflow-hidden">
+      {/* Streamlined Window Filter Strip */}
+      <div className="shrink-0 bg-[#121216] border-b border-white/[0.07] px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-1 p-0.5 rounded-full bg-[#09090B] border border-white/[0.08]">
+          {TIME_WINDOWS.map((w) => {
+            const active = fromT === w.fromT && toT === w.toT;
+            return (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => {
+                  setFromT(w.fromT);
+                  setToT(w.toT);
+                }}
+                className={`px-3 py-1 rounded-full text-[11px] font-medium transition-all cursor-pointer ${
+                  active
+                    ? 'bg-white text-[#09090B] shadow-xs'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                {w.label}
+              </button>
+            );
+          })}
         </div>
 
-        {/* Custom From / To Selectors */}
+        {/* Compact Range Readout + Optional Custom Time Pickers */}
         <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-400">
-          <label className="flex items-center gap-1.5">
-            <span>FROM</span>
-            <select
-              value={fromT}
-              onChange={(e) => setFromT(Math.min(Number(e.target.value), toT - 600))}
-              className="bg-[#0C0C0E] border border-white/[0.12] rounded px-2 py-1 text-zinc-200 focus:outline-none"
-            >
-              {[0, 30, 60, 75, 90, 120, 150, 180].map((m) => (
-                <option key={m} value={m * 60}>
-                  {formatFestivalTime(m * 60, venue.gates_open_min)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-1.5">
-            <span>TO</span>
-            <select
-              value={toT}
-              onChange={(e) => setToT(Math.max(Number(e.target.value), fromT + 600))}
-              className="bg-[#0C0C0E] border border-white/[0.12] rounded px-2 py-1 text-zinc-200 focus:outline-none"
-            >
-              {[30, 60, 90, 120, 135, 165, 180, 210].map((m) => (
-                <option key={m} value={m * 60}>
-                  {formatFestivalTime(m * 60, venue.gates_open_min)}
-                </option>
-              ))}
-            </select>
-          </label>
+          {showCustomRange ? (
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="From Time"
+                value={fromT}
+                onChange={(e) => setFromT(Math.min(Number(e.target.value), toT - 600))}
+                className="bg-[#09090B] border border-white/[0.12] rounded-full px-2.5 py-1 text-[10.5px] text-zinc-200 focus:outline-none"
+              >
+                {[0, 30, 60, 75, 90, 120, 150, 180].map((m) => (
+                  <option key={m} value={m * 60}>
+                    {formatFestivalTime(m * 60, venue.gates_open_min)}
+                  </option>
+                ))}
+              </select>
+              <span className="text-zinc-600">→</span>
+              <select
+                aria-label="To Time"
+                value={toT}
+                onChange={(e) => setToT(Math.max(Number(e.target.value), fromT + 600))}
+                className="bg-[#09090B] border border-white/[0.12] rounded-full px-2.5 py-1 text-[10.5px] text-zinc-200 focus:outline-none"
+              >
+                {[30, 60, 90, 120, 135, 165, 180, 210].map((m) => (
+                  <option key={m} value={m * 60}>
+                    {formatFestivalTime(m * 60, venue.gates_open_min)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <span className="text-[10.5px] text-zinc-400 tabular-nums">
+              {formatFestivalTime(fromT, venue.gates_open_min)} –{' '}
+              {formatFestivalTime(toT, venue.gates_open_min)}
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowCustomRange((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[10px] transition-colors cursor-pointer ${
+              showCustomRange
+                ? 'bg-orange-500/15 border-orange-400/40 text-orange-200'
+                : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-zinc-300'
+            }`}
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>Custom</span>
+          </button>
         </div>
       </div>
 
       {/* Main Split Workspace: Left Spatial Ad Map + Right Analytics & Sortable Table */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
-        {/* Left: Shared Spatial Viewport in Advertising Value Mode */}
-        <div className="relative flex-1 min-h-[260px] lg:min-h-0 flex flex-col border-b lg:border-b-0 lg:border-r border-white/[0.08]">
+        {/* Left: Spatial Ad Value Choropleth */}
+        <div className="relative flex-1 min-h-[260px] lg:min-h-0 flex flex-col border-b lg:border-b-0 lg:border-r border-white/[0.07]">
           <SpatialViewport
             ref={viewportRef}
             venue={venue}
@@ -286,14 +291,14 @@ export function BusinessAdsView({
             onSelectZone={setSelectedZoneId}
             activeRoute={null}
             selectedAlternativeId={null}
+            directWheelZoom={directWheelZoom}
           >
-            {/* Compact Zoom Controls Overlay */}
-            <div className="absolute right-3.5 bottom-4 z-20 flex items-center gap-1 p-1 rounded-md bg-[#141416]/90 backdrop-blur-md border border-white/[0.1]">
+            <div className="absolute right-3.5 bottom-4 z-20 flex items-center gap-1 p-1 rounded-full bg-[#121216]/90 backdrop-blur-md border border-white/[0.1]">
               <button
                 type="button"
                 onClick={() => viewportRef.current?.zoomIn()}
                 title="Zoom In"
-                className="p-1.5 rounded text-zinc-300 hover:text-white hover:bg-[#1C1C20] cursor-pointer"
+                className="p-1.5 rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
@@ -301,7 +306,7 @@ export function BusinessAdsView({
                 type="button"
                 onClick={() => viewportRef.current?.zoomOut()}
                 title="Zoom Out"
-                className="p-1.5 rounded text-zinc-300 hover:text-white hover:bg-[#1C1C20] cursor-pointer"
+                className="p-1.5 rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
@@ -309,7 +314,7 @@ export function BusinessAdsView({
                 type="button"
                 onClick={() => viewportRef.current?.fitToScreen()}
                 title="Fit to Screen"
-                className="p-1.5 rounded text-zinc-300 hover:text-white hover:bg-[#1C1C20] cursor-pointer"
+                className="p-1.5 rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
               </button>
@@ -317,46 +322,28 @@ export function BusinessAdsView({
           </SpatialViewport>
         </div>
 
-        {/* Right: Commercial Analytics, Methodology Disclosure, Charts & Sortable Table */}
-        <div className="w-full lg:w-[520px] xl:w-[580px] shrink-0 bg-[#141416] min-h-0 overflow-y-auto p-4 space-y-4">
-          {/* Mandatory Distinction Banner: Measured Crowd Activity vs. Estimated Ad Value */}
-          <div className="p-3 rounded-lg bg-[#0C0C0E] border border-cyan-500/25 flex items-start gap-2.5 text-[11px] leading-relaxed">
-            <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
-            <div className="text-zinc-400">
-              <strong className="text-zinc-200">Methodology Separation:</strong>{' '}
-              <span className="text-cyan-300">Person-Minutes & Traffic Share</span> reflect{' '}
-              {dataMode === 'live' ? 'measured' : 'simulated'} crowd presence.{' '}
-              <span className="text-orange-300">Price Index & EUR Estimates</span> are modeled
-              indicative sponsorship valuations—not actual contracted market prices.
-            </div>
-          </div>
-
-          {/* KPI Strip separating Measured/Simulated Activity vs Estimated Value */}
+        {/* Right: KPIs, Charts & Sortable Table */}
+        <div className="w-full lg:w-[500px] xl:w-[560px] shrink-0 bg-[#121216] min-h-0 overflow-y-auto p-4 space-y-4">
+          {/* KPI Strip */}
           <div className="grid grid-cols-3 gap-2.5">
-            <div className="p-3 rounded-lg bg-[#0C0C0E] border border-white/[0.07]">
-              <div className="text-[9px] font-mono uppercase text-cyan-400">
-                1 · Crowd Activity
-              </div>
+            <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.07]">
+              <div className="text-[9px] font-mono uppercase text-cyan-400">Crowd Exposure</div>
               <div className="text-base font-mono font-semibold tabular-nums text-white mt-1">
                 {formatNumber(totalPersonMinutes)}
               </div>
-              <div className="text-[10px] text-zinc-500">Total person-minutes</div>
+              <div className="text-[10px] text-zinc-500">person-min</div>
             </div>
 
-            <div className="p-3 rounded-lg bg-[#0C0C0E] border border-white/[0.07]">
-              <div className="text-[9px] font-mono uppercase text-orange-400">
-                2 · Est. Ad Inventory
-              </div>
+            <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.07]">
+              <div className="text-[9px] font-mono uppercase text-orange-400">Est. Inventory</div>
               <div className="text-base font-mono font-semibold tabular-nums text-white mt-1">
                 {formatCurrencyEur(totalEstimatedEur)}
               </div>
-              <div className="text-[10px] text-zinc-500">Modeled slot estimate</div>
+              <div className="text-[10px] text-zinc-500">modeled slots</div>
             </div>
 
-            <div className="p-3 rounded-lg bg-[#0C0C0E] border border-white/[0.07]">
-              <div className="text-[9px] font-mono uppercase text-zinc-400">
-                Top Zone Index
-              </div>
+            <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.07]">
+              <div className="text-[9px] font-mono uppercase text-zinc-400">Prime Zone</div>
               <div className="text-base font-mono font-semibold tabular-nums text-orange-300 mt-1">
                 {topZone ? `${topZone.price_index.toFixed(1)}×` : '--'}
               </div>
@@ -367,26 +354,26 @@ export function BusinessAdsView({
           </div>
 
           {error && (
-            <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/35 text-xs font-mono text-red-300">
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/35 text-xs font-mono text-red-300">
               {error}
             </div>
           )}
 
-          {/* Recharts Bar Chart (Price Index) + Trend Chart (Attendance Wave) */}
+          {/* Charts */}
           <div className="grid sm:grid-cols-2 gap-3">
-            <div className="p-3 rounded-lg bg-[#0C0C0E] border border-white/[0.07]">
+            <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.07]">
               <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-400 mb-2">
-                Est. Price Index by Zone (×)
+                Zone Price Index (×)
               </div>
-              <div className="h-[160px] w-full">
+              <div className="h-[155px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={barData} margin={{ top: 4, right: 6, left: -24, bottom: 20 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
                     <XAxis
                       dataKey="name"
                       tick={{ fill: '#A1A1AA', fontSize: 9, fontFamily: 'JetBrains Mono' }}
                       interval={0}
-                      angle={-28}
+                      angle={-26}
                       textAnchor="end"
                       axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
                       tickLine={false}
@@ -398,20 +385,20 @@ export function BusinessAdsView({
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#141416',
+                        backgroundColor: '#121216',
                         border: '1px solid rgba(255,255,255,0.14)',
-                        borderRadius: 6,
+                        borderRadius: 8,
                         fontSize: 11,
                         fontFamily: 'JetBrains Mono',
                       }}
                       formatter={(val: number) => [`${val.toFixed(2)}×`, 'Price Index']}
                     />
-                    <Bar dataKey="price_index" radius={[3, 3, 0, 0]}>
+                    <Bar dataKey="price_index" radius={[4, 4, 0, 0]}>
                       {barData.map((entry) => (
                         <Cell
                           key={entry.zone_id}
                           fill={entry.zone_id === selectedZoneId ? '#FFFFFF' : '#F97316'}
-                          fillOpacity={entry.zone_id === selectedZoneId ? 1 : 0.8}
+                          fillOpacity={entry.zone_id === selectedZoneId ? 1 : 0.82}
                         />
                       ))}
                     </Bar>
@@ -420,11 +407,11 @@ export function BusinessAdsView({
               </div>
             </div>
 
-            <div className="p-3 rounded-lg bg-[#0C0C0E] border border-white/[0.07]">
+            <div className="p-3 rounded-xl bg-[#09090B] border border-white/[0.07]">
               <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-400 mb-2">
-                Venue Foot-Traffic Wave (Attendees)
+                Foot-Traffic Wave
               </div>
-              <div className="h-[160px] w-full">
+              <div className="h-[155px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={trendData} margin={{ top: 4, right: 8, left: -16, bottom: 8 }}>
                     <defs>
@@ -433,7 +420,7 @@ export function BusinessAdsView({
                         <stop offset="100%" stopColor="#06B6D4" stopOpacity={0.02} />
                       </linearGradient>
                     </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
                     <XAxis
                       dataKey="time"
                       tick={{ fill: '#71717A', fontSize: 9, fontFamily: 'JetBrains Mono' }}
@@ -449,9 +436,9 @@ export function BusinessAdsView({
                     />
                     <Tooltip
                       contentStyle={{
-                        backgroundColor: '#141416',
+                        backgroundColor: '#121216',
                         border: '1px solid rgba(255,255,255,0.14)',
-                        borderRadius: 6,
+                        borderRadius: 8,
                         fontSize: 11,
                         fontFamily: 'JetBrains Mono',
                       }}
@@ -470,21 +457,19 @@ export function BusinessAdsView({
             </div>
           </div>
 
-          {/* Sortable Commercial Zone Table */}
-          <div className="rounded-lg bg-[#0C0C0E] border border-white/[0.07] overflow-hidden">
-            <div className="px-3 py-2 border-b border-white/[0.08] flex items-center justify-between">
+          {/* Sortable Zone Valuation Table */}
+          <div className="rounded-xl bg-[#09090B] border border-white/[0.07] overflow-hidden">
+            <div className="px-3.5 py-2.5 border-b border-white/[0.07] flex items-center justify-between">
               <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
-                Zone Valuation Breakdown {loading ? '(Updating...)' : ''}
+                Zone Valuation {loading ? '· Updating…' : ''}
               </span>
-              <span className="text-[10px] font-mono text-zinc-500">
-                Click row to focus on map
-              </span>
+              <span className="text-[10px] font-mono text-zinc-500">Click row to focus</span>
             </div>
 
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-[11px]">
                 <thead>
-                  <tr className="border-b border-white/[0.08] text-[9px] font-mono uppercase text-zinc-500">
+                  <tr className="border-b border-white/[0.07] text-[9px] font-mono uppercase text-zinc-500">
                     <th className="py-2 px-3">Zone</th>
                     <th className="py-2 px-2 text-right">
                       <button
@@ -543,7 +528,9 @@ export function BusinessAdsView({
                           }
                         }}
                         className={`cursor-pointer transition-colors ${
-                          isSel ? 'bg-white/[0.08] text-white' : 'hover:bg-white/[0.03] text-zinc-300'
+                          isSel
+                            ? 'bg-white/[0.08] text-white'
+                            : 'hover:bg-white/[0.03] text-zinc-300'
                         }`}
                       >
                         <td className="py-2 px-3 font-sans">
@@ -571,6 +558,12 @@ export function BusinessAdsView({
               </table>
             </div>
           </div>
+
+          {/* Subtle Honest Methodology Footnote */}
+          <p className="text-[10px] text-zinc-500 leading-relaxed px-0.5">
+            Person-minutes reflect {dataMode === 'live' ? 'measured' : 'simulated'} crowd presence;
+            EUR figures are modeled indicative sponsorship estimates.
+          </p>
         </div>
       </div>
     </div>

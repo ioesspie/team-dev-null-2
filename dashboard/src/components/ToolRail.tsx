@@ -47,7 +47,7 @@ export function ToolRail({
   return (
     <aside
       aria-label="Spatial Tools and Layers"
-      className="w-[48px] shrink-0 bg-[#141416] border-r border-white/[0.08] py-2 flex flex-col items-center justify-between select-none z-20"
+      className="w-[48px] shrink-0 bg-[#121216] border-r border-white/[0.07] py-2.5 flex flex-col items-center justify-between select-none z-20"
     >
       {/* Top: Core Tools & Layer Toggles */}
       <div className="flex flex-col items-center gap-1 w-full">
@@ -57,9 +57,9 @@ export function ToolRail({
           onClick={() => onSelectTool('select')}
           title="Select / Inspect Zone (V)"
           aria-pressed={activeTool === 'select'}
-          className={`relative w-10 h-10 rounded flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+          className={`relative w-10 h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
             activeTool === 'select'
-              ? 'bg-[#1C1C20] text-white'
+              ? 'bg-white/[0.1] text-white shadow-inner'
               : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
           }`}
         >
@@ -77,9 +77,9 @@ export function ToolRail({
           onClick={() => onSelectTool('medic')}
           title="Drop Medical Incident (I)"
           aria-pressed={activeTool === 'medic'}
-          className={`relative w-10 h-10 rounded flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+          className={`relative w-10 h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
             activeTool === 'medic'
-              ? 'bg-red-500/20 text-red-200 ring-1 ring-red-500/40'
+              ? 'bg-red-500/20 text-red-200 ring-1 ring-red-400/50 shadow-[0_0_16px_rgba(239,68,68,0.2)]'
               : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
           }`}
         >
@@ -104,9 +104,9 @@ export function ToolRail({
               onClick={() => onToggleLayer(item.key)}
               title={item.title}
               aria-pressed={on}
-              className={`relative w-10 h-10 rounded flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              className={`relative w-10 h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
                 on
-                  ? 'bg-[#1C1C20] text-zinc-100'
+                  ? 'bg-white/[0.07] text-zinc-100'
                   : 'text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.03]'
               }`}
             >

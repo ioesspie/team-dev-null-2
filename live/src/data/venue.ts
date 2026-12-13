@@ -558,11 +558,106 @@ export function adaptSimulatorLayoutToVenue(
     })),
   };
 
+  const toGridPts = (pts: Vec2[]): Vec2[] =>
+    pts.map((p) => ({ x: p.x / CELL_M, y: p.y / CELL_M }));
+
+  const centroid = (pts: Vec2[]): Vec2 => {
+    if (pts.length === 0) return { x: GRID_W * 0.5, y: GRID_H * 0.5 };
+    let sxSum = 0;
+    let sySum = 0;
+    for (const p of pts) {
+      sxSum += p.x;
+      sySum += p.y;
+    }
+    return { x: sxSum / pts.length, y: sySum / pts.length };
+  };
+
+  const adaptedZones = [
+    ...(simLayout.zones ?? []).map((z, idx) => {
+      const poly = toGridPts(z.points.map(mapPt));
+      const fullName = z.name || `Zone ${idx + 1}`;
+      return {
+        id: z.id || `zone-${idx}`,
+        name: fullName,
+        shortName: fullName.slice(0, 14),
+        kind: 'plaza' as const,
+        polygon: poly,
+        labelPos: centroid(poly),
+        adWeight: 1.0,
+      };
+    }),
+    ...adaptedCad.stages.map((st, idx) => {
+      const poly = toGridPts([
+        { x: st.x, y: st.y },
+        { x: st.x + st.width, y: st.y },
+        { x: st.x + st.width, y: st.y + st.height },
+        { x: st.x, y: st.y + st.height },
+      ]);
+      const fullName = st.name || `Stage ${idx + 1}`;
+      return {
+        id: st.id || `stage-zone-${idx}`,
+        name: fullName,
+        shortName: fullName.slice(0, 14),
+        kind: 'stage_bowl' as const,
+        polygon: poly,
+        labelPos: centroid(poly),
+        adWeight: st.kind === 'main' ? 1.8 : 1.3,
+      };
+    }),
+  ];
+
+  // Derive emergency ambulance gates strictly from the Builder's gates (or 2 clean perimeter entries if none)
+  const clampCellX = (m: number) => Math.max(2, Math.min(GRID_W - 3, Math.round(m / CELL_M)));
+  const clampCellY = (m: number) => Math.max(2, Math.min(GRID_H - 3, Math.round(m / CELL_M)));
+
+  const builderGates = adaptedCad.gates.slice(0, 4).map((g, idx) => ({
+    id: g.id || `builder-gate-${idx + 1}`,
+    name: g.name || `Gate ${idx + 1}`,
+    cell: { x: clampCellX(g.x), y: clampCellY(g.y) },
+    preferredCorridor: (['C1', 'C2', 'C3'][idx % 3] as 'C1' | 'C2' | 'C3'),
+  }));
+
+  const ambulanceGates =
+    builderGates.length > 0
+      ? builderGates
+      : [
+          {
+            id: 'entry-west',
+            name: 'West Entry',
+            cell: { x: 4, y: Math.round(GRID_H * 0.5) },
+            preferredCorridor: 'C1' as const,
+          },
+          {
+            id: 'entry-east',
+            name: 'East Entry',
+            cell: { x: GRID_W - 5, y: Math.round(GRID_H * 0.5) },
+            preferredCorridor: 'C2' as const,
+          },
+        ];
+
+  // Derive medical posts strictly from Builder medics (no Beach Please sample posts)
+  const medicalPosts = adaptedCad.guards
+    .filter((g) => String(g.mode ?? '').toLowerCase().includes('medic'))
+    .map((g, idx) => ({
+      id: g.id || `med-${idx + 1}`,
+      name: `First Aid #${idx + 1}`,
+      cell: { x: clampCellX(g.x), y: clampCellY(g.y) },
+    }));
+
   return {
-    ...BEACH_PLEASE_VENUE,
     id: `imported-${Date.now()}`,
     name,
-    subtitle: `Adapted from ${srcW}m × ${srcH}m CAD → 400m × 300m grid`,
+    subtitle: `${srcW}m × ${srcH}m Builder Layout`,
+    gridWidth: GRID_W,
+    gridHeight: GRID_H,
+    cellSizeM: CELL_M,
     cadLayout: adaptedCad,
+    zones: adaptedZones,
+    corridors: [],
+    ambulanceGates,
+    medicalPosts,
+    cameras: [
+      { id: 'cam-full-1', name: 'CAM-01 · Full Venue', bbox: [0, 0, GRID_W, GRID_H] },
+    ],
   };
 }

@@ -50,7 +50,7 @@ import type {
   ZoneTelemetry,
 } from '../types/live';
 
-export type InspectorTab = 'ops' | 'ads' | 'proof';
+export type InspectorTab = 'ops' | 'stats' | 'ads' | 'proof';
 export type AdTimeWindowId = 'full' | 'warmup' | 'headliner' | 'late';
 
 export const AD_TIME_WINDOWS: Record<
@@ -331,14 +331,75 @@ export const useLiveStore = create<LiveStoreState>((set, get) => {
     lastCameraView: null,
 
     initialize: async () => {
+      // 1. Check URL hash (#layout=...) passed directly from CAD Builder for instant zero-race sync
+      let syncedLayout: FestivalLayout | null = null;
+      let syncedName = 'Synced Builder Layout';
+
+      if (typeof window !== 'undefined' && window.location.hash.includes('layout=')) {
+        try {
+          const rawHash = window.location.hash.replace(/^#/, '');
+          const hashParams = new URLSearchParams(rawHash);
+          const rawLayout = hashParams.get('layout');
+          if (rawLayout) {
+            const parsed = JSON.parse(decodeURIComponent(rawLayout)) as
+              | FestivalLayout
+              | { name?: string; layout?: FestivalLayout };
+            if ('layout' in parsed && parsed.layout) {
+              syncedLayout = parsed.layout;
+              if (parsed.name) syncedName = parsed.name;
+            } else if ('stages' in parsed) {
+              syncedLayout = parsed;
+            }
+          }
+        } catch {
+          // ignore malformed hash
+        }
+      }
+
+      // 2. Otherwise pull active Builder layout JSON from Rust backend (:3001/api/layout)
+      if (!syncedLayout) {
+        const apiBase = (
+          import.meta.env?.VITE_LIVE_API_BASE_URL || 'http://localhost:3001'
+        ).replace(/\/+$/, '');
+        try {
+          const res = await fetch(`${apiBase}/api/layout`, { cache: 'no-store' });
+          if (res.ok) {
+            const layout = (await res.json()) as FestivalLayout;
+            if (layout && Array.isArray(layout.stages)) {
+              syncedLayout = layout;
+            }
+          }
+        } catch {
+          // Rust backend offline -> keep default BEACH_PLEASE_VENUE
+        }
+      }
+
+      if (syncedLayout && Array.isArray(syncedLayout.stages)) {
+        const adapted = adaptSimulatorLayoutToVenue(syncedLayout, syncedName);
+        const navGrid = buildLiveNavGrid(adapted);
+        const coverageMask = buildCameraCoverageMask(adapted);
+        const zoneIndices = buildZoneCellIndices(adapted);
+        set({
+          venue: adapted,
+          navGrid,
+          coverageMask,
+          zoneIndices,
+          selectedCameraId: adapted.cameras[0]?.id ?? 'cam-full-1',
+        });
+      }
+
       const mode = get().dataMode;
       await get().setDataMode(mode);
 
-      // Place a default demonstration incident at Central Spine South (J) so operators
-      // immediately see active C2 routing and can test the 21:35 C2 -> C3 reroute.
+      // Place a default demonstration incident on a walkable cell
       const cur = get();
       if (!cur.dispatch && cur.currentTick) {
-        cur.placeIncident({ x: 96, y: 98 }, 'Central Spine South (J)');
+        const fallbackX = Math.min(cur.venue.gridWidth - 10, Math.round(cur.venue.gridWidth * 0.48));
+        const fallbackY = Math.min(cur.venue.gridHeight - 10, Math.round(cur.venue.gridHeight * 0.65));
+        const snapped = snapToNearestWalkable(cur.navGrid, { x: fallbackX, y: fallbackY });
+        if (snapped) {
+          cur.placeIncident(snapped, cur.venue.id === BEACH_PLEASE_VENUE.id ? 'Central Spine South (J)' : 'Central Plaza');
+        }
       }
 
       // Restore optional zone from URL query

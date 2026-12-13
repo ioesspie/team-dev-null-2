@@ -111,21 +111,21 @@ export function adIndexToFill(
 }
 
 /**
- * Renders the 200 × 150 density grid into a reusable offscreen `<canvas>` ONCE per tick.
- * Cells outside camera coverage (`coverageMask[i] === 0`) remain fully transparent (alpha 0)
- * so they are never misrendered as zero-density green.
+ * Renders the 200 × 150 density grid into a 4× HD Gaussian-smoothed offscreen `<canvas>` ONCE per tick.
+ * Eliminates blocky grid pixelation while keeping out-of-coverage cells fully transparent.
  */
 export function renderHeatmapToOffscreen(
   offscreen: HTMLCanvasElement,
   grid: Float32Array,
   coverageMask: Uint8Array,
 ): void {
-  if (offscreen.width !== GRID_W) offscreen.width = GRID_W;
-  if (offscreen.height !== GRID_H) offscreen.height = GRID_H;
-  const ctx = offscreen.getContext('2d');
-  if (!ctx) return;
+  const raw = document.createElement('canvas');
+  raw.width = GRID_W;
+  raw.height = GRID_H;
+  const rawCtx = raw.getContext('2d');
+  if (!rawCtx) return;
 
-  const img = ctx.createImageData(GRID_W, GRID_H);
+  const img = rawCtx.createImageData(GRID_W, GRID_H);
   const data = img.data;
 
   for (let i = 0; i < grid.length; i++) {
@@ -145,7 +145,29 @@ export function renderHeatmapToOffscreen(
     data[p + 3] = a;
   }
 
-  ctx.putImageData(img, 0, 0);
+  rawCtx.putImageData(img, 0, 0);
+
+  // Upscale 4× and apply smooth Gaussian blur for liquid-smooth thermal density contours
+  const up = 4;
+  const targetW = GRID_W * up;
+  const targetH = GRID_H * up;
+  if (offscreen.width !== targetW) offscreen.width = targetW;
+  if (offscreen.height !== targetH) offscreen.height = targetH;
+  const ctx = offscreen.getContext('2d');
+  if (!ctx) return;
+
+  ctx.clearRect(0, 0, targetW, targetH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.save();
+  ctx.filter = 'blur(5px)';
+  ctx.drawImage(raw, 0, 0, targetW, targetH);
+  ctx.restore();
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.filter = 'blur(1.5px)';
+  ctx.drawImage(raw, 0, 0, targetW, targetH);
+  ctx.restore();
 }
 
 /**

@@ -44,6 +44,7 @@ interface LiveOpsViewProps {
   onSelectAlternative: (altId: string | null) => void;
   onPlaceIncident: (gx: number, gy: number) => void;
   onClearIncident: () => void;
+  directWheelZoom?: boolean;
 }
 
 export function LiveOpsView({
@@ -74,6 +75,7 @@ export function LiveOpsView({
   onSelectAlternative,
   onPlaceIncident,
   onClearIncident,
+  directWheelZoom = false,
 }: LiveOpsViewProps) {
   const viewportRef = useRef<SpatialViewportHandle>(null);
 
@@ -211,6 +213,7 @@ export function LiveOpsView({
         activeRoute={activeRoute}
         selectedAlternativeId={selectedAlternativeId}
         onSelectAlternative={onSelectAlternative}
+        directWheelZoom={directWheelZoom}
       >
         {/* Frame Error Banner (if live density/alerts fetch failed) */}
         {frameError && (

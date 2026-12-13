@@ -2,6 +2,7 @@ import { Activity, AlertOctagon, Clock, Compass, Flame, Megaphone, Music, Shield
 import { simClient } from '../services/simClient';
 import { useFestivalStore } from '../store/useFestivalStore';
 import { CadSlider } from './CadControls';
+import { StatisticsAuditCard } from './StatisticsAuditCard';
 
 export function TelemetryPanel() {
   const {
@@ -50,9 +51,9 @@ export function TelemetryPanel() {
         : 'text-red-400';
 
   return (
-    <aside className="w-76 shrink-0 border-l border-[#2e2e32] bg-[#1f1f22] p-3 overflow-y-auto space-y-3.5 text-[#d4d4d4]">
+    <aside className="w-76 shrink-0 border-l border-white/[0.08] bg-[#121216] p-3 overflow-y-auto space-y-3.5 text-zinc-200">
       {/* Festival Clock & Arrival Wave */}
-      <div className="rounded-sm border border-[#363638] bg-[#1e1e1e] p-2.5 flex items-center justify-between">
+      <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-3 flex items-center justify-between">
         <div>
           <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a] flex items-center gap-1">
             <Clock className="w-3 h-3 text-[#a0a0a0]" />
@@ -67,7 +68,7 @@ export function TelemetryPanel() {
       </div>
 
       {/* Safety Score Banner */}
-      <div className="rounded-sm border border-[#363638] bg-[#1e1e1e] p-2.5 flex items-center justify-between">
+      <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-3 flex items-center justify-between">
         <div>
           <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a] flex items-center gap-1">
             <ShieldCheck className="w-3 h-3 text-[#a0a0a0]" />
@@ -344,6 +345,8 @@ export function TelemetryPanel() {
           );
         })}
       </div>
+      {/* Hackstage Statistics, CAD Safety Audit & Copilot */}
+      <StatisticsAuditCard />
     </aside>
   );
 }

@@ -73,17 +73,17 @@ export function TimelineScrubber({
       : '';
 
   return (
-    <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(92%,780px)] rounded-xl bg-[#141416]/90 backdrop-blur-md border border-white/[0.11] px-3.5 py-2.5 shadow-2xl select-none">
+    <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(92%,780px)] rounded-2xl bg-[#121216]/90 backdrop-blur-xl border border-white/[0.12] px-4 py-2.5 shadow-[0_16px_48px_rgba(0,0,0,0.7)] select-none">
       <div className="flex items-center gap-3">
         {/* Play / Pause */}
         <button
           type="button"
           onClick={onTogglePlay}
           title="Play / Pause Timeline (Space)"
-          className={`w-8 h-8 shrink-0 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+          className={`w-8 h-8 shrink-0 rounded-full flex items-center justify-center transition-all cursor-pointer ${
             isPlaying
-              ? 'bg-white text-[#09090B]'
-              : 'bg-[#1C1C20] text-white hover:bg-white hover:text-[#09090B] border border-white/[0.1]'
+              ? 'bg-white text-[#09090B] shadow-[0_0_18px_rgba(255,255,255,0.3)]'
+              : 'bg-white/[0.08] text-white hover:bg-white hover:text-[#09090B] border border-white/[0.1]'
           }`}
         >
           {isPlaying ? (
@@ -94,13 +94,13 @@ export function TimelineScrubber({
         </button>
 
         {/* Speed Selector */}
-        <div className="flex items-center p-0.5 rounded-md bg-[#0C0C0E] border border-white/[0.08] shrink-0">
+        <div className="flex items-center p-0.5 rounded-full bg-[#09090B] border border-white/[0.08] shrink-0">
           {SPEEDS.map((s) => (
             <button
               key={s}
               type="button"
               onClick={() => onChangeSpeed(s)}
-              className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono tabular-nums transition-colors cursor-pointer ${
+              className={`px-2 py-0.5 rounded-full text-[10px] font-mono tabular-nums transition-all cursor-pointer ${
                 speed === s
                   ? 'bg-white text-[#09090B] font-semibold'
                   : 'text-zinc-400 hover:text-zinc-100'

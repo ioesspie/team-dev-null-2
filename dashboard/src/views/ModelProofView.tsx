@@ -1,23 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Cpu,
-  FlaskConical,
+  CheckCircle2,
+  Eye,
+  Flame,
   ImagePlus,
   Loader2,
   RefreshCw,
+  Sparkles,
   Upload,
 } from 'lucide-react';
-import { RevealHeader, ScrollStage } from '../components/ScrollStage';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import {
   autoScale,
   densityVmax,
@@ -32,24 +23,20 @@ interface TestScore {
   name: string;
   note: string;
   images: number;
-  /** Mean absolute count error, people per image. */
   mae: number;
-  /** Mean relative count error, %. */
   relErrPct: number;
 }
 
-/** Held-out test scores of the current model (run 2, ml/ Kaggle training metrics.json). */
 const TEST_SCORES: TestScore[] = [
-  { name: 'DroneCrowd', note: 'Drone footage, sparse–medium', images: 300, mae: 26.2, relErrPct: 17.6 },
-  { name: 'ShanghaiTech A', note: 'Dense crowds, ground & elevated', images: 182, mae: 77.9, relErrPct: 18.0 },
+  { name: 'DroneCrowd', note: 'Aerial drone, sparse–medium', images: 300, mae: 26.2, relErrPct: 17.6 },
+  { name: 'ShanghaiTech A', note: 'Dense crowds, elevated', images: 182, mae: 77.9, relErrPct: 18.0 },
   { name: 'JHU-Crowd++', note: 'Mixed, up to 25k heads', images: 1600, mae: 73.7, relErrPct: 22.8 },
 ];
 
 type ViewMode = 'overlay' | 'black';
-type ScaleChoice = 'auto' | 0.25 | 0.5 | 0.75 | 1 | 1.5;
-const SCALE_CHOICES: ScaleChoice[] = ['auto', 0.25, 0.5, 0.75, 1, 1.5];
+type ScaleChoice = 'auto' | 0.5 | 1 | 1.5;
+const SCALE_CHOICES: ScaleChoice[] = ['auto', 0.5, 1, 1.5];
 const SAMPLE_URL = '/samples/beach.jpg';
-/** Longest side of the rendered output image (display only; the model input is separate). */
 const DISPLAY_MAX = 1280;
 
 interface LoadedPhoto {
@@ -67,7 +54,6 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
-/** Photo with the heatmap on top, or the heatmap alone on black, at display resolution. */
 function ResultCanvas({
   photo,
   result,
@@ -95,7 +81,6 @@ function ResultCanvas({
     ctx.imageSmoothingQuality = 'high';
     if (mode === 'overlay') {
       ctx.drawImage(img, 0, 0, W, H);
-      // The density grid covers ceil(w/8)*8 input px; map it so cells line up with the photo.
       const hm = heatmapOverlayCanvas(result, vmax);
       const gw = (result.gridW * 8 * W) / result.inputW;
       const gh = (result.gridH * 8 * H) / result.inputH;
@@ -108,7 +93,7 @@ function ResultCanvas({
   return (
     <canvas
       ref={canvasRef}
-      className="w-full h-[260px] sm:h-[340px] object-contain rounded-lg border border-white/[0.08] bg-[#0C0C0E]"
+      className="w-full h-[280px] sm:h-[360px] object-contain rounded-xl bg-[#09090B]"
     />
   );
 }
@@ -124,7 +109,7 @@ export function ModelProofView() {
   const [dragOver, setDragOver] = useState(false);
   const runId = useRef(0);
 
-  // Warm the model up in the background so the first photo is quick.
+  // Pre-warm ONNX runtime quietly in background
   useEffect(() => {
     loadModel().catch(() => undefined);
   }, []);
@@ -137,7 +122,6 @@ export function ModelProofView() {
       await loadModel();
       if (id !== runId.current) return;
       setStatus('running');
-      // Let the spinner paint before the (blocking) WASM run starts.
       await new Promise((r) => setTimeout(r, 30));
       const s =
         choice === 'auto' ? autoScale(p.img.naturalWidth, p.img.naturalHeight) : choice;
@@ -179,7 +163,7 @@ export function ModelProofView() {
     [openUrl],
   );
 
-  // Paste a photo from the clipboard (Ctrl+V) anywhere on the page.
+  // Clipboard Ctrl+V paste support
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'));
@@ -197,45 +181,89 @@ export function ModelProofView() {
   const busy = status === 'loading-model' || status === 'running';
   const count = result ? Math.round(result.count) : null;
 
-  const chartData = TEST_SCORES.map((t) => ({ name: t.name, error: t.relErrPct, mae: t.mae }));
-
   return (
-    <div className="bg-transparent">
-      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-14 space-y-6">
-        {/* Editorial Header */}
-        <RevealHeader className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.08] pb-5">
-          <div>
-            <div className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.2em] text-cyan-400 mb-1.5">
-              <FlaskConical className="w-3.5 h-3.5" />
-              <span>Crowd Counting & Density Estimation</span>
-            </div>
-            <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
-              Model Proof — Live Photo to Heatmap
-            </h2>
-            <p className="text-xs sm:text-sm text-zinc-400 mt-1.5 max-w-2xl">
-              Drop in any drone or pillar-camera photo of a crowd. Tidewatch returns a density heatmap
-              and an estimated head count in seconds.
-            </p>
+    <div className="bg-[#09090B] flex flex-col">
+      {/* Slim Workspace Control Strip */}
+      <div className="shrink-0 bg-[#121216] border-b border-white/[0.07] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white text-[#09090B] text-[11px] font-semibold hover:bg-zinc-200 transition-colors cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>{photo ? 'Change Photo' : 'Upload Photo'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void openUrl(SAMPLE_URL, 'beach-festival-sample.jpg')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/35 text-[11px] font-medium text-violet-200 transition-colors cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+            <span>Run Beach Sample</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-3 flex-wrap">
+          {/* Clean Overlay / Thermal mode pill */}
+          <div className="flex items-center p-0.5 rounded-full bg-[#09090B] border border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => setMode('overlay')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-medium transition-all cursor-pointer ${
+                mode === 'overlay' ? 'bg-white text-[#09090B]' : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Eye className="w-3 h-3" />
+              Overlay
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('black')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-medium transition-all cursor-pointer ${
+                mode === 'black' ? 'bg-white text-[#09090B]' : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Flame className="w-3 h-3" />
+              Thermal
+            </button>
           </div>
-        </RevealHeader>
 
-        <ScrollStage accent="cyan">
-          <div className="space-y-6">
+          {/* Compact Scale Pill */}
+          <div className="hidden sm:flex items-center gap-1.5">
+            <span className="text-[10px] font-mono uppercase text-zinc-500">Scale</span>
+            <div className="flex items-center p-0.5 rounded-full bg-[#09090B] border border-white/[0.08]">
+              {SCALE_CHOICES.map((c) => (
+                <button
+                  key={String(c)}
+                  type="button"
+                  onClick={() => changeScale(c)}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono transition-colors cursor-pointer ${
+                    c === scaleChoice
+                      ? 'bg-violet-500/25 text-violet-200 font-semibold'
+                      : 'text-zinc-500 hover:text-zinc-200'
+                  }`}
+                >
+                  {c === 'auto' ? 'Auto' : `${c}×`}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
 
-        {/* Side-by-side: Input photo vs Model output */}
+      {/* Main Vision Workspace */}
+      <div className="p-5 sm:p-6 space-y-5">
         <div className="grid md:grid-cols-2 gap-4">
-          <div className="p-4 rounded-xl bg-[#141416] border border-white/[0.08] space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-white">Live Crowd Photo</div>
-                <div className="text-[10px] font-mono text-zinc-500 mt-0.5 truncate">
-                  {photo
-                    ? `${photo.name} · ${photo.img.naturalWidth}×${photo.img.naturalHeight} px`
-                    : 'Drag & drop, browse, or paste (Ctrl+V)'}
-                </div>
-              </div>
-              <span className="px-2 py-0.5 rounded bg-[#0C0C0E] border border-white/[0.08] text-[10px] font-mono text-zinc-400 shrink-0">
-                INPUT
+          {/* Input Photo Dropzone */}
+          <div className="rounded-xl bg-[#121216] border border-white/[0.07] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-zinc-200">Aerial / Camera Input</span>
+              <span className="font-mono text-[10px] text-zinc-500 truncate max-w-[60%]">
+                {photo
+                  ? `${photo.img.naturalWidth}×${photo.img.naturalHeight} px`
+                  : 'Drop, browse, or Ctrl+V'}
               </span>
             </div>
 
@@ -256,12 +284,12 @@ export function ModelProofView() {
                 setDragOver(false);
                 openFile(e.dataTransfer.files?.[0]);
               }}
-              className={`relative w-full h-[260px] sm:h-[340px] rounded-lg border cursor-pointer overflow-hidden transition-colors flex items-center justify-center ${
+              className={`relative w-full h-[280px] sm:h-[360px] rounded-xl border cursor-pointer overflow-hidden transition-all flex items-center justify-center ${
                 dragOver
-                  ? 'border-cyan-400/70 bg-cyan-500/10'
+                  ? 'border-violet-400/70 bg-violet-500/10'
                   : photo
-                    ? 'border-white/[0.08] bg-[#0C0C0E]'
-                    : 'border-dashed border-white/[0.16] bg-[#0C0C0E] hover:border-cyan-500/50'
+                    ? 'border-white/[0.06] bg-[#09090B]'
+                    : 'border-dashed border-white/[0.14] bg-[#09090B] hover:border-violet-400/50'
               }`}
             >
               {photo ? (
@@ -272,15 +300,40 @@ export function ModelProofView() {
                   draggable={false}
                 />
               ) : (
-                <div className="text-center space-y-2 px-6">
-                  <ImagePlus className="w-8 h-8 text-zinc-500 mx-auto" />
-                  <div className="text-xs text-zinc-300">Drop a crowd photo here</div>
-                  <div className="text-[10px] font-mono text-zinc-500">
-                    JPG · PNG · WEBP — top-down or oblique drone shots work best
+                <div className="text-center space-y-3 px-6">
+                  <div className="w-11 h-11 mx-auto rounded-2xl bg-violet-500/10 border border-violet-500/25 flex items-center justify-center text-violet-300">
+                    <ImagePlus className="w-5 h-5" />
                   </div>
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      Drop any crowd photo here
+                    </div>
+                    <div className="text-[10.5px] text-zinc-500 mt-1">
+                      Drone or elevated pillar shots work best
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void openUrl(SAMPLE_URL, 'beach-festival-sample.jpg');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-[11px] font-medium text-violet-100 transition-colors cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Try Beach Festival Sample
+                  </button>
+                </div>
+              )}
+
+              {/* Animated optical scanline sweeping across the input while model counts */}
+              {busy && photo && (
+                <div className="pointer-events-none absolute inset-0 overflow-hidden">
+                  <div className="tw-scan-laser absolute inset-x-0 h-[3px] bg-gradient-to-r from-transparent via-violet-400 to-cyan-300 shadow-[0_0_24px_rgba(167,139,250,0.95)]" />
                 </div>
               )}
             </div>
+
             <input
               ref={fileRef}
               type="file"
@@ -291,127 +344,68 @@ export function ModelProofView() {
                 e.target.value = '';
               }}
             />
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="px-3 py-1.5 rounded-md bg-white text-[#09090B] text-[11px] font-semibold flex items-center gap-1.5 hover:bg-zinc-200 transition-colors cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                {photo ? 'Change photo' : 'Upload photo'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void openUrl(SAMPLE_URL, 'beach.jpg (sample)')}
-                className="px-3 py-1.5 rounded-md bg-[#0C0C0E] border border-white/[0.08] text-[11px] font-mono text-zinc-300 hover:text-white hover:border-white/[0.22] transition-colors cursor-pointer"
-              >
-                Try sample
-              </button>
-              <div className="ml-auto flex items-center gap-1.5">
-                <span className="text-[10px] font-mono uppercase text-zinc-500">Scale</span>
-                <div className="flex items-center p-0.5 rounded-md bg-[#0C0C0E] border border-white/[0.08]">
-                  {SCALE_CHOICES.map((c) => (
-                    <button
-                      key={String(c)}
-                      type="button"
-                      onClick={() => changeScale(c)}
-                      title={
-                        c === 'auto'
-                          ? 'Recommended size'
-                          : `Resize photo to ${c}× before counting`
-                      }
-                      className={`px-2 py-1 rounded text-[10px] font-mono transition-colors cursor-pointer ${
-                        c === scaleChoice
-                          ? 'bg-white text-[#09090B] font-semibold'
-                          : 'text-zinc-400 hover:text-zinc-100'
-                      }`}
-                    >
-                      {c === 'auto' ? 'Auto' : `${c}×`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-[#141416] border border-white/[0.08] space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-white">
-                  {mode === 'overlay' ? 'Predicted Density Overlay' : 'Predicted Density Heatmap'}
-                </div>
-                <div className="text-[10px] font-mono text-zinc-500 mt-0.5">
-                  Black = empty, yellow = densest spot in this photo
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={mode === 'black'}
-                onClick={() => setMode(mode === 'black' ? 'overlay' : 'black')}
-                title="Switch between the heatmap over the photo and the heatmap on black"
-                className="flex items-center gap-2 px-2 py-1 rounded-md bg-[#0C0C0E] border border-white/[0.08] hover:border-white/[0.22] transition-colors cursor-pointer shrink-0"
-              >
-                <span className="text-[10px] font-mono uppercase text-zinc-400">Black background</span>
-                <span
-                  className={`relative inline-block w-7 h-4 rounded-full transition-colors ${
-                    mode === 'black' ? 'bg-cyan-500' : 'bg-zinc-700'
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white transition-transform ${
-                      mode === 'black' ? 'translate-x-3' : ''
-                    }`}
-                  />
-                </span>
-              </button>
+          {/* Model Heatmap Output */}
+          <div className="rounded-xl bg-[#121216] border border-white/[0.07] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-zinc-200">Neural Density Heatmap</span>
+              <span className="font-mono text-[10px] text-zinc-500">
+                Inferno scale · dark → yellow peak
+              </span>
             </div>
 
-            <div className="relative">
+            <div className="relative rounded-xl border border-white/[0.06] bg-[#09090B] overflow-hidden">
               {photo && result ? (
                 <ResultCanvas photo={photo} result={result} mode={mode} />
               ) : (
-                <div className="w-full h-[260px] sm:h-[340px] rounded-lg border border-white/[0.08] bg-[#0C0C0E] flex items-center justify-center">
+                <div className="w-full h-[280px] sm:h-[360px] flex items-center justify-center">
                   {!busy && status !== 'error' && (
                     <div className="text-center space-y-2 px-6">
-                      <Cpu className="w-7 h-7 text-zinc-600 mx-auto" />
+                      <div className="w-10 h-10 mx-auto rounded-full border border-white/[0.08] bg-white/[0.02] flex items-center justify-center text-zinc-600">
+                        <Flame className="w-4 h-4" />
+                      </div>
                       <div className="text-xs text-zinc-500">
-                        The heatmap and head count appear here
+                        Heatmap & head count appear here
                       </div>
                     </div>
                   )}
                 </div>
               )}
 
+              {/* Floating Live Head Count Pill */}
               {count !== null && !busy && (
-                <div className="absolute top-2.5 left-2.5 px-2.5 py-1.5 rounded-md bg-black/75 border border-white/[0.14] backdrop-blur-sm">
-                  <div className="text-[9px] font-mono uppercase tracking-wider text-zinc-400">
-                    Estimated people
+                <div className="absolute top-3 left-3 px-3 py-1.5 rounded-xl bg-[#09090B]/85 border border-violet-400/35 backdrop-blur-md shadow-xl">
+                  <div className="text-[9px] font-mono uppercase tracking-wider text-violet-300">
+                    Estimated Crowd
                   </div>
-                  <div className="text-lg font-mono font-semibold tabular-nums text-cyan-300 leading-tight">
-                    {count.toLocaleString()}
+                  <div className="text-xl font-mono font-semibold tabular-nums text-white leading-tight">
+                    {count.toLocaleString()}{' '}
+                    <span className="text-[11px] font-normal text-zinc-400">people</span>
                   </div>
                 </div>
               )}
 
+              {/* Busy Scanning Overlay */}
               {busy && (
-                <div className="absolute inset-0 rounded-lg bg-black/60 flex flex-col items-center justify-center gap-2">
-                  <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
-                  <div className="text-[11px] font-mono text-zinc-300">
-                    {status === 'loading-model' ? 'Warming up…' : 'Counting heads…'}
+                <div className="absolute inset-0 bg-[#09090B]/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 overflow-hidden">
+                  <div className="tw-scan-laser absolute inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-cyan-400 to-violet-400 shadow-[0_0_22px_rgba(34,211,238,0.9)]" />
+                  <Loader2 className="w-6 h-6 text-violet-400 animate-spin" />
+                  <div className="text-[11px] font-mono text-zinc-200">
+                    {status === 'loading-model' ? 'Warming up ONNX model…' : 'Estimating density map…'}
                   </div>
                 </div>
               )}
 
+              {/* Error Overlay */}
               {status === 'error' && error && (
-                <div className="absolute inset-0 rounded-lg bg-red-950/70 border border-red-500/40 flex flex-col items-center justify-center gap-3 p-6 text-center">
+                <div className="absolute inset-0 bg-red-950/75 border border-red-500/40 flex flex-col items-center justify-center gap-3 p-6 text-center">
                   <div className="text-xs text-red-100 max-w-sm">{error}</div>
                   {photo && (
                     <button
                       type="button"
                       onClick={() => void run(photo, scaleChoice)}
-                      className="px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-[11px] font-mono text-white flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-mono text-white flex items-center gap-1.5 cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       Retry
@@ -423,103 +417,71 @@ export function ModelProofView() {
           </div>
         </div>
 
-        {/* Live Result KPI Strip */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div className="p-4 rounded-xl bg-[#141416] border border-white/[0.08]">
-            <div className="text-[10px] font-mono uppercase text-zinc-500">Estimated Count</div>
-            <div className="text-xl font-mono font-semibold tabular-nums text-cyan-300 mt-1">
-              {count !== null ? count.toLocaleString() : '—'}
-            </div>
-            <div className="text-[10px] text-zinc-500 mt-0.5">Integral of density map</div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#141416] border border-white/[0.08]">
-            <div className="text-[10px] font-mono uppercase text-zinc-500">Densest Cell</div>
-            <div className="text-xl font-mono font-semibold tabular-nums text-white mt-1">
-              {result ? result.peak.toFixed(2) : '—'}
-            </div>
-            <div className="text-[10px] text-zinc-500 mt-0.5">Peak local density</div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#141416] border border-white/[0.08]">
-            <div className="text-[10px] font-mono uppercase text-zinc-500">Analysed At</div>
-            <div className="text-xl font-mono font-semibold tabular-nums text-white mt-1">
-              {result ? `${result.inputW}×${result.inputH}` : '—'}
-            </div>
-            <div className="text-[10px] text-zinc-500 mt-0.5">
-              {result ? `Scale ${result.scale.toFixed(2)}× of original` : 'Analysed resolution'}
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#141416] border border-white/[0.08]">
-            <div className="text-[10px] font-mono uppercase text-zinc-500">Inference Time</div>
-            <div className="text-xl font-mono font-semibold tabular-nums text-emerald-400 mt-1">
-              {result ? `${(result.ms / 1000).toFixed(2)} s` : '—'}
-            </div>
-            <div className="text-[10px] text-zinc-500 mt-0.5">Photo to heatmap</div>
-          </div>
-        </div>
-
-        {/* Held-out test accuracy */}
-        <div className="grid gap-4">
-          <div className="p-4 rounded-xl bg-[#141416] border border-white/[0.08]">
-            <div className="flex items-center justify-between mb-3">
-              <div className="text-xs font-semibold text-white">
-                Count Error on Held-out Test Images (lower is better)
+        {/* Bottom Row: Live Run Metrics + Clean Held-Out Validation Strip */}
+        <div className="grid lg:grid-cols-12 gap-4 items-stretch">
+          {/* Live Run Readout (3 crisp numbers) */}
+          <div className="lg:col-span-5 grid grid-cols-3 gap-2.5">
+            <div className="p-3.5 rounded-xl bg-[#121216] border border-white/[0.07] flex flex-col justify-between">
+              <span className="text-[9.5px] font-mono uppercase text-zinc-500">Head Count</span>
+              <div className="text-lg sm:text-xl font-mono font-semibold tabular-nums text-violet-300 mt-1.5">
+                {count !== null ? count.toLocaleString() : '—'}
               </div>
-              <span className="text-[10px] font-mono text-zinc-500">
-                {TEST_SCORES.reduce((n, t) => n + t.images, 0).toLocaleString()} TEST IMAGES
-              </span>
+              <span className="text-[10px] text-zinc-500 mt-0.5">Density integral</span>
             </div>
-            <div className="h-[210px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
-                  <XAxis
-                    dataKey="name"
-                    tick={{ fill: '#A1A1AA', fontSize: 11 }}
-                    axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    unit="%"
-                    tick={{ fill: '#71717A', fontSize: 10, fontFamily: 'JetBrains Mono' }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-                    formatter={(v: number, _n, item) => [
-                      `${v.toFixed(1)}%  (±${(item.payload as { mae: number }).mae.toFixed(0)} people / image)`,
-                      'Mean count error',
-                    ]}
-                    contentStyle={{
-                      backgroundColor: '#141416',
-                      border: '1px solid rgba(255,255,255,0.14)',
-                      borderRadius: 6,
-                      fontSize: 11,
-                      fontFamily: 'JetBrains Mono',
-                    }}
-                  />
-                  <Legend wrapperStyle={{ fontSize: 11, fontFamily: 'JetBrains Mono' }} />
-                  <Bar dataKey="error" name="Mean count error (%)" fill="#06B6D4" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+
+            <div className="p-3.5 rounded-xl bg-[#121216] border border-white/[0.07] flex flex-col justify-between">
+              <span className="text-[9.5px] font-mono uppercase text-zinc-500">Peak Cell</span>
+              <div className="text-lg sm:text-xl font-mono font-semibold tabular-nums text-white mt-1.5">
+                {result ? result.peak.toFixed(2) : '—'}
+              </div>
+              <span className="text-[10px] text-zinc-500 mt-0.5">Local hotspot</span>
             </div>
-            <div className="grid grid-cols-3 gap-2 mt-3">
-              {TEST_SCORES.map((t) => (
-                <div key={t.name} className="text-[10px] font-mono text-zinc-500 leading-snug">
-                  <span className="text-zinc-300">{t.name}</span> · {t.images} imgs
-                  <br />
-                  {t.note}
-                </div>
-              ))}
+
+            <div className="p-3.5 rounded-xl bg-[#121216] border border-white/[0.07] flex flex-col justify-between">
+              <span className="text-[9.5px] font-mono uppercase text-zinc-500">Latency</span>
+              <div className="text-lg sm:text-xl font-mono font-semibold tabular-nums text-emerald-400 mt-1.5">
+                {result ? `${(result.ms / 1000).toFixed(2)}s` : '—'}
+              </div>
+              <span className="text-[10px] text-zinc-500 mt-0.5">In-browser WASM</span>
             </div>
           </div>
 
-        </div>
+          {/* Held-out Benchmark Accuracy Strip (2,082 test images) */}
+          <div className="lg:col-span-7 p-3.5 rounded-xl bg-[#121216] border border-white/[0.07] flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Validated on 2,082 Held-Out Aerial & Crowd Benchmark Images</span>
+              </div>
+              <span className="text-[10px] font-mono text-zinc-500">Mean Relative Error</span>
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-3">
+              {TEST_SCORES.map((t) => {
+                const accuracy = Math.max(0, 100 - t.relErrPct);
+                return (
+                  <div key={t.name} className="space-y-1.5">
+                    <div className="flex items-baseline justify-between text-[11px]">
+                      <span className="font-medium text-zinc-200">{t.name}</span>
+                      <span className="font-mono text-cyan-300 tabular-nums">
+                        ±{t.relErrPct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-violet-400 to-cyan-400"
+                        style={{ width: `${accuracy}%` }}
+                      />
+                    </div>
+                    <div className="text-[9.5px] font-mono text-zinc-500 truncate">
+                      {t.images} imgs · MAE {t.mae}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </ScrollStage>
+        </div>
       </div>
     </div>
   );

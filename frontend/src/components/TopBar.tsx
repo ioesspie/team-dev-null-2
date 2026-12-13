@@ -32,6 +32,9 @@ export function TopBar() {
   const layersMenuRef = useRef<HTMLDivElement>(null);
   const [showLayersMenu, setShowLayersMenu] = useState(false);
   const [showPhotoModal, setShowPhotoModal] = useState(false);
+  const [liveAppUrl, setLiveAppUrl] = useState<string>(
+    (import.meta.env.VITE_LIVE_URL as string | undefined) || 'http://localhost:5175',
+  );
   const {
     layout,
     projectName,
@@ -58,6 +61,18 @@ export function TopBar() {
     setShowShortcuts,
     triggerFitView,
   } = useFestivalStore();
+
+  useEffect(() => {
+    if (import.meta.env.VITE_DESKTOP_APP === 'true' || import.meta.env.VITE_LIVE_URL) return;
+    // Prefer standalone `live` app (:5175) when running; otherwise use standalone Live Studio on :5174/?app=live
+    fetch('http://localhost:5175', { mode: 'no-cors', cache: 'no-store' })
+      .then(() => setLiveAppUrl('http://localhost:5175'))
+      .catch(() => {
+        const dashboardUrl =
+          (import.meta.env.VITE_DASHBOARD_URL as string | undefined) || 'http://localhost:5174';
+        setLiveAppUrl(`${dashboardUrl.replace(/\/+$/, '')}/?app=live&mode=live`);
+      });
+  }, []);
 
   useEffect(() => {
     if (!showLayersMenu) return;
@@ -215,24 +230,28 @@ export function TopBar() {
     simClient.setSpeed(mult);
   };
 
+  const embedded = isEmbedMode();
+
   return (
-    <header className="h-11 shrink-0 border-b border-[#2e2e32] bg-[#1f1f22] px-3 flex items-center justify-between gap-2 select-none">
-      {/* Left: Logo (Home) + Editable Project Name + Mode Switch */}
-      <div className="flex items-center gap-1.5 min-w-0 shrink-0">
-        <button
-          onClick={() => {
-            simClient.pause();
-            saveRecentProject(projectName.trim() || 'Untitled Scheme', layout);
-            setPage('landing');
-          }}
-          title="Back to Home / Recent Files"
-          className="flex items-center gap-1 pr-1.5 border-r border-[#333333] text-[#e5e5e5] hover:text-white transition"
-        >
-          <TidewatchLogo className="w-4 h-4 shrink-0" />
-          <span className="text-[10px] font-semibold tracking-[0.14em] hidden 2xl:inline">
-            TIDEWATCH
-          </span>
-        </button>
+    <header className="h-11 shrink-0 border-b border-white/[0.08] bg-[#121216] px-3 flex items-center justify-between gap-2 select-none">
+      {/* Left: Logo (Standalone only) + Editable Project Name + Mode Switch */}
+      <div className="flex items-center gap-2 min-w-0 shrink-0">
+        {!embedded && (
+          <button
+            onClick={() => {
+              simClient.pause();
+              saveRecentProject(projectName.trim() || 'Untitled Scheme', layout);
+              setPage('landing');
+            }}
+            title="Back to Home / Recent Files"
+            className="flex items-center gap-1 pr-2 border-r border-white/[0.08] text-[#e5e5e5] hover:text-white transition cursor-pointer"
+          >
+            <TidewatchLogo className="w-4 h-4 shrink-0" />
+            <span className="text-[10px] font-semibold tracking-[0.14em] hidden 2xl:inline">
+              TIDEWATCH
+            </span>
+          </button>
+        )}
 
         <input
           value={projectName}
@@ -248,19 +267,19 @@ export function TopBar() {
             }
           }}
           title="Click to rename current project"
-          className="w-24 sm:w-28 px-1 py-0.5 rounded-sm bg-transparent hover:bg-[#1e1e1e] focus:bg-[#1e1e1e] border border-transparent hover:border-[#3a3a3d] focus:border-[#666666] text-[11px] font-medium text-[#e5e5e5] focus:outline-none truncate transition"
+          className="w-24 sm:w-28 px-1.5 py-0.5 rounded bg-transparent hover:bg-white/[0.05] focus:bg-[#09090B] border border-transparent hover:border-white/[0.1] focus:border-cyan-400/50 text-[11px] font-medium text-zinc-100 focus:outline-none truncate transition"
         />
 
-        <span className="text-[10px] font-mono text-[#7a7a7e] hidden 2xl:inline min-w-[40px]">
+        <span className="text-[10px] font-mono text-zinc-500 hidden 2xl:inline min-w-[40px]">
           {saveStatus === 'saving' ? 'Saving…' : 'Saved'}
         </span>
 
-        <div className="flex rounded-md bg-[#161618] p-0.5 border border-[#34343a]">
+        <div className="flex rounded-full bg-[#09090B] p-0.5 border border-white/[0.09]">
           <button
             onClick={switchToEdit}
             title="Blueprint CAD Mode (Tab)"
-            className={`px-2 py-0.5 rounded text-[10px] font-medium flex items-center gap-1 transition ${
-              mode === 'edit' ? 'bg-[#e5e5e7] text-[#141416] shadow-sm' : 'text-[#9a9aa0] hover:text-white'
+            className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer ${
+              mode === 'edit' ? 'bg-white text-[#09090B] shadow-xs' : 'text-zinc-400 hover:text-white'
             }`}
           >
             <PencilRuler className="w-3 h-3" />
@@ -269,10 +288,10 @@ export function TopBar() {
           <button
             onClick={switchToSimulate}
             title="Simulate Mode (Tab)"
-            className={`px-2 py-0.5 rounded text-[10px] font-medium flex items-center gap-1 transition ${
+            className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer ${
               mode === 'simulate'
-                ? 'bg-[#e5e5e7] text-[#141416] shadow-sm'
-                : 'text-[#9a9aa0] hover:text-white'
+                ? 'bg-cyan-400 text-[#09090B] shadow-xs'
+                : 'text-zinc-400 hover:text-white'
             }`}
           >
             <Play className="w-3 h-3" />
@@ -511,30 +530,33 @@ export function TopBar() {
           <HelpCircle className="w-3.5 h-3.5" />
         </button>
 
-        <button
-          onClick={() => {
-            simClient.loadLayout(layout);
-            if (isEmbedMode() && window.parent !== window) {
-              window.parent.postMessage({ type: 'tidewatch:jump-live-ops' }, '*');
-            } else {
-              const dashboardUrl =
-                (import.meta.env.VITE_DASHBOARD_URL as string | undefined) ||
-                'http://localhost:5174';
-              window.open(`${dashboardUrl.replace(/\/+$/, '')}/?mode=live#live-ops`, '_blank', 'noopener,noreferrer');
-            }
-          }}
-          title="Inspect this simulation in Tidewatch Live Ops (LIVE mode)"
-          className="ml-1 flex items-center gap-1 px-2 py-0.5 rounded-sm bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/45 text-[10px] font-mono font-semibold text-emerald-300 transition cursor-pointer"
-        >
-          <Radio className="w-3 h-3 text-emerald-400" />
-          <span>Live Ops</span>
-        </button>
+        {!embedded && (
+          <button
+            onClick={() => {
+              simClient.loadLayout(layout);
+              const payload = encodeURIComponent(
+                JSON.stringify({ name: projectName || 'Builder Layout', layout }),
+              );
+              if (import.meta.env.VITE_DESKTOP_APP === 'true') {
+                window.location.href = `/live#layout=${payload}`;
+                return;
+              }
+              const sep = liveAppUrl.includes('#') ? '&' : '#';
+              window.open(`${liveAppUrl}${sep}layout=${payload}`, '_blank', 'noopener,noreferrer');
+            }}
+            title="Switch to standalone Live Ops with the current layout"
+            className="ml-1 flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[10px] font-mono font-semibold text-emerald-300 transition cursor-pointer"
+          >
+            <Radio className="w-3 h-3 text-emerald-400" />
+            <span>Live Ops</span>
+          </button>
+        )}
 
         <div
           title={connected ? 'Rust Engine Online' : 'Rust Engine Offline'}
-          className="ml-1 flex items-center gap-1.5 px-2 py-0.5 rounded-sm bg-[#1e1e1e] border border-[#333333] text-[10px] font-mono text-[#9e9e9e]"
+          className="ml-1 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#09090B] border border-white/[0.1] text-[10px] font-mono text-zinc-300"
         >
-          <span className={`w-1.5 h-1.5 rounded-full ${connected ? 'bg-emerald-500' : 'bg-red-500'}`} />
+          <span className={`w-1.5 h-1.5 rounded-full ${connected ? 'bg-emerald-400 animate-pulse' : 'bg-red-500'}`} />
           <span className="hidden md:inline">{connected ? 'RUST' : 'OFF'}</span>
         </div>
       </div>

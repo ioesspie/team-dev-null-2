@@ -124,7 +124,7 @@ export class LiveSource implements DensitySource {
   public lastError: string | null = null;
 
   constructor(
-    baseUrl = import.meta.env?.VITE_LIVE_API_BASE_URL || 'http://localhost:8000',
+    baseUrl = import.meta.env?.VITE_LIVE_API_BASE_URL || 'http://localhost:3001',
     wsUrl = import.meta.env?.VITE_LIVE_WS_URL || '',
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
@@ -263,13 +263,87 @@ export class LiveSource implements DensitySource {
     }
   }
 
+  private async fetchRustDensityAt(tSec: number): Promise<DensityTick> {
+    const url = `${this.baseUrl}/density?t=${encodeURIComponent(String(tSec))}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+    const ct = res.headers.get('content-type') ?? '';
+    const grid = new Float32Array(GRID_CELLS);
+
+    if (ct.includes('application/json')) {
+      const payload = (await res.json()) as {
+        t?: number;
+        width?: number;
+        height?: number;
+        units?: string;
+        data?: number[] | number[][];
+      };
+      const srcW = payload.width ?? GRID_W;
+      const srcH = payload.height ?? GRID_H;
+      const isPpm2 = payload.units === 'ppm2';
+      const flat = Array.isArray(payload.data)
+        ? Array.isArray(payload.data[0])
+          ? (payload.data as number[][]).flat()
+          : (payload.data as number[])
+        : [];
+      for (let y = 0; y < GRID_H; y++) {
+        const sy = Math.min(srcH - 1, Math.floor((y / GRID_H) * srcH));
+        for (let x = 0; x < GRID_W; x++) {
+          const sx = Math.min(srcW - 1, Math.floor((x / GRID_W) * srcW));
+          const raw = Number(flat[sy * srcW + sx] ?? 0);
+          const ppl = Number.isFinite(raw) && raw > 0 ? (isPpm2 ? raw * CELL_AREA_M2 : raw) : 0;
+          grid[y * GRID_W + x] = ppl;
+        }
+      }
+    }
+
+    let total = 0;
+    let peak = 0;
+    for (let i = 0; i < grid.length; i++) {
+      total += grid[i];
+      const d = grid[i] / CELL_AREA_M2;
+      if (d > peak) peak = d;
+    }
+
+    const tick: DensityTick = {
+      tick: Math.round(tSec),
+      festivalTime: `T+${Math.round(tSec)}s`,
+      timestampMs: Date.now(),
+      grid,
+      width: GRID_W,
+      height: GRID_H,
+      sourceMode: 'live',
+      summary: {
+        totalAttendance: Math.round(total),
+        peakDensity: Number(peak.toFixed(2)),
+      },
+    };
+    this.recordTick(tick);
+    return tick;
+  }
+
   async getTick(tick: number): Promise<DensityTick> {
     const cached = this.history.get(tick);
     if (cached) return cached;
-    return this.fetchEndpoint(`${this.baseUrl}/density/${tick}`);
+    try {
+      return await this.fetchRustDensityAt(tick);
+    } catch {
+      return this.fetchEndpoint(`${this.baseUrl}/density/${tick}`);
+    }
   }
 
   async getLatestTick(): Promise<DensityTick> {
+    try {
+      const tlRes = await fetch(`${this.baseUrl}/timeline`);
+      if (tlRes.ok) {
+        const tlJson = (await tlRes.json()) as number[] | { timestamps?: number[] };
+        const arr = Array.isArray(tlJson) ? tlJson : tlJson.timestamps ?? [];
+        const latestT = arr.length > 0 ? arr[arr.length - 1] : 0;
+        return await this.fetchRustDensityAt(latestT);
+      }
+    } catch {
+      // Fallback to legacy /density/latest contract
+    }
     return this.fetchEndpoint(`${this.baseUrl}/density/latest`);
   }
 

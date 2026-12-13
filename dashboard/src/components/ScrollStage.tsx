@@ -27,7 +27,6 @@ function subscribeScroll(fn: ScrollSubscriber) {
     window.addEventListener('scroll', scheduleFlush, { passive: true });
     window.addEventListener('resize', scheduleFlush, { passive: true });
   }
-  // Initial sync
   scheduleFlush();
 
   return () => {
@@ -49,7 +48,7 @@ function clamp01(v: number) {
 }
 
 /**
- * Glowing teal-to-coral scroll progress beam fixed directly beneath the 44px TopBar.
+ * Glowing multi-act scroll progress beam fixed directly beneath the TopBar.
  */
 export function ScrollProgressBeam() {
   const barRef = useRef<HTMLDivElement>(null);
@@ -67,12 +66,12 @@ export function ScrollProgressBeam() {
 
   return (
     <div
-      className="fixed top-[43px] inset-x-0 h-[2px] z-50 pointer-events-none bg-white/[0.04]"
+      className="fixed top-[52px] inset-x-0 h-[2px] z-50 pointer-events-none bg-white/[0.04]"
       aria-hidden="true"
     >
       <div
         ref={barRef}
-        className="h-full w-full origin-left bg-gradient-to-r from-[#06B6D4] via-[#38BDF8] to-[#F97316] shadow-[0_0_12px_rgba(6,182,212,0.8)] will-change-transform"
+        className="h-full w-full origin-left bg-gradient-to-r from-[#06B6D4] via-[#8B5CF6] via-[#10B981] to-[#F97316] shadow-[0_0_14px_rgba(6,182,212,0.85)] will-change-transform"
         style={{ transform: 'scaleX(0)' }}
       />
     </div>
@@ -80,11 +79,12 @@ export function ScrollProgressBeam() {
 }
 
 /**
- * Multi-layered Photoshop-style ambient volumetric light field + subtle parallax grid
- * that shifts depth smoothly as the user scrolls through sections.
+ * Multi-layered volumetric ambient light field + subtle parallax blueprint grid
+ * that shifts depth smoothly as the user travels through the 4 story acts.
  */
 export function ParallaxBackdrop() {
   const cyanOrbRef = useRef<HTMLDivElement>(null);
+  const violetOrbRef = useRef<HTMLDivElement>(null);
   const coralOrbRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
 
@@ -95,13 +95,16 @@ export function ParallaxBackdrop() {
     return subscribeScroll(() => {
       const y = window.scrollY;
       if (cyanOrbRef.current) {
-        cyanOrbRef.current.style.transform = `translate3d(${Math.sin(y * 0.0014) * 55}px, ${-y * 0.12}px, 0)`;
+        cyanOrbRef.current.style.transform = `translate3d(${Math.sin(y * 0.0014) * 65}px, ${-y * 0.11}px, 0)`;
+      }
+      if (violetOrbRef.current) {
+        violetOrbRef.current.style.transform = `translate3d(${Math.cos(y * 0.0011) * 55}px, ${-y * 0.07}px, 0)`;
       }
       if (coralOrbRef.current) {
-        coralOrbRef.current.style.transform = `translate3d(${Math.cos(y * 0.0012) * -60}px, ${-y * 0.08}px, 0)`;
+        coralOrbRef.current.style.transform = `translate3d(${Math.cos(y * 0.0012) * -65}px, ${-y * 0.09}px, 0)`;
       }
       if (gridRef.current) {
-        gridRef.current.style.backgroundPosition = `0px ${-y * 0.18}px`;
+        gridRef.current.style.backgroundPosition = `0px ${-y * 0.16}px`;
       }
     });
   }, []);
@@ -111,31 +114,41 @@ export function ParallaxBackdrop() {
       className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
       aria-hidden="true"
     >
-      {/* Parallax subtle CAD blueprint grid */}
+      {/* Parallax subtle architectural blueprint grid */}
       <div
         ref={gridRef}
-        className="absolute inset-0 opacity-[0.045]"
+        className="absolute inset-0 opacity-[0.038]"
         style={{
           backgroundImage:
-            'linear-gradient(to right, rgba(255,255,255,0.6) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.6) 1px, transparent 1px)',
-          backgroundSize: '72px 72px',
+            'linear-gradient(to right, rgba(255,255,255,0.65) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.65) 1px, transparent 1px)',
+          backgroundSize: '80px 80px',
         }}
       />
 
-      {/* Volumetric Teal Orb (pure radial gradient -> zero real-time Gaussian blur GPU cost) */}
+      {/* Volumetric Teal Orb */}
       <div
         ref={cyanOrbRef}
-        className="absolute -top-48 left-[4%] w-[760px] h-[760px] rounded-full opacity-[0.16] will-change-transform"
+        className="absolute -top-48 left-[2%] w-[780px] h-[780px] rounded-full opacity-[0.15] will-change-transform"
         style={{
           background:
-            'radial-gradient(circle, rgba(6,182,212,0.75) 0%, rgba(6,182,212,0.22) 35%, rgba(6,182,212,0) 70%)',
+            'radial-gradient(circle, rgba(6,182,212,0.75) 0%, rgba(6,182,212,0.2) 35%, rgba(6,182,212,0) 70%)',
+        }}
+      />
+
+      {/* Volumetric Violet Orb */}
+      <div
+        ref={violetOrbRef}
+        className="absolute top-[28%] left-[32%] w-[680px] h-[680px] rounded-full opacity-[0.11] will-change-transform"
+        style={{
+          background:
+            'radial-gradient(circle, rgba(139,92,246,0.72) 0%, rgba(139,92,246,0.18) 38%, rgba(139,92,246,0) 70%)',
         }}
       />
 
       {/* Volumetric Coral Orb */}
       <div
         ref={coralOrbRef}
-        className="absolute top-[34%] right-[0%] w-[720px] h-[720px] rounded-full opacity-[0.13] will-change-transform"
+        className="absolute top-[42%] right-[-4%] w-[740px] h-[740px] rounded-full opacity-[0.12] will-change-transform"
         style={{
           background:
             'radial-gradient(circle, rgba(249,115,22,0.75) 0%, rgba(249,115,22,0.2) 35%, rgba(249,115,22,0) 70%)',
@@ -145,22 +158,32 @@ export function ParallaxBackdrop() {
   );
 }
 
+export type StageAccent = 'emerald' | 'orange' | 'cyan' | 'violet';
+
 interface ScrollStageProps {
   children: React.ReactNode;
-  accent?: 'emerald' | 'orange' | 'cyan';
+  accent?: StageAccent;
   className?: string;
 }
 
-const ACCENT_GLOW: Record<'emerald' | 'orange' | 'cyan', string> = {
+const ACCENT_GLOW: Record<StageAccent, string> = {
   emerald: 'rgba(16, 185, 129, 0.24)',
   orange: 'rgba(249, 115, 22, 0.24)',
   cyan: 'rgba(6, 182, 212, 0.26)',
+  violet: 'rgba(139, 92, 246, 0.26)',
+};
+
+const ACCENT_RING: Record<StageAccent, string> = {
+  emerald: 'from-emerald-400/35 via-white/[0.08] to-cyan-400/20',
+  orange: 'from-orange-400/35 via-white/[0.08] to-amber-400/20',
+  cyan: 'from-cyan-400/35 via-white/[0.08] to-sky-400/20',
+  violet: 'from-violet-400/35 via-white/[0.08] to-cyan-400/20',
 };
 
 /**
- * Workspace stage wrapper with a clean one-time reveal and ambient accent glow.
- * Stays completely flat (no scroll-linked 3D perspective tilting or compositor layer thrashing)
- * so scrolling over interactive HTML5 canvas grids remains rock-solid and glitch-free.
+ * Workspace stage wrapper with cinematic rise-and-unblur reveal, gradient hairline border,
+ * specular light sheen sweep, and ambient volumetric aura. Settles to `transform: none`
+ * so interactive HTML5 canvases stay 100% razor-sharp and hit-test accurately.
  */
 export function ScrollStage({ children, accent = 'cyan', className = '' }: ScrollStageProps) {
   const outerRef = useRef<HTMLDivElement>(null);
@@ -183,7 +206,7 @@ export function ScrollStage({ children, accent = 'cyan', className = '' }: Scrol
           io.disconnect();
         }
       },
-      { threshold: 0.08 },
+      { threshold: 0.06 },
     );
     io.observe(outer);
 
@@ -194,22 +217,26 @@ export function ScrollStage({ children, accent = 'cyan', className = '' }: Scrol
 
   return (
     <div ref={outerRef} className={`relative ${className}`}>
-      {/* Subtle ambient accent aura behind frame */}
+      {/* Volumetric ambient aura behind workspace */}
       <div
-        className="pointer-events-none absolute -inset-10 rounded-3xl transition-opacity duration-700"
+        className="pointer-events-none absolute -inset-10 rounded-3xl transition-opacity duration-1000"
         style={{
           background: `radial-gradient(60% 55% at 50% 45%, ${ACCENT_GLOW[accent]} 0%, transparent 72%)`,
-          opacity: revealed ? 0.55 : 0,
+          opacity: revealed ? 0.6 : 0,
         }}
         aria-hidden="true"
       />
 
       <div
         data-revealed={revealed}
-        className="tw-frame-sheen relative transition-opacity duration-500 ease-out"
-        style={{ opacity: revealed ? 1 : 0.25 }}
+        className={`tw-stage-shell p-[1px] rounded-[18px] bg-gradient-to-br ${ACCENT_RING[accent]} shadow-[0_24px_80px_-20px_rgba(0,0,0,0.85)]`}
       >
-        {children}
+        <div
+          data-revealed={revealed}
+          className="tw-frame-sheen relative rounded-[17px] bg-[#101014]"
+        >
+          {children}
+        </div>
       </div>
     </div>
   );

@@ -74,7 +74,7 @@ export function LiveTopBar() {
   }[sourceStatus];
 
   return (
-    <header className="h-11 shrink-0 border-b border-[#2e2e32] bg-[#1f1f22] px-3 flex items-center justify-between gap-2 select-none">
+    <header className="h-11 shrink-0 border-b border-white/[0.08] bg-[#121216] px-3 flex items-center justify-between gap-2 select-none">
       {/* Left: Brand + Back to Simulator + Mode Badge */}
       <div className="flex items-center gap-2 min-w-0">
         <div className="flex items-center gap-1.5 pr-2 border-r border-[#333333] text-[#e5e5e5]">

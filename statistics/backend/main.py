@@ -12,6 +12,7 @@ from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from backend.live_compat import create_live_compat_router
 from bridge_stats.llm_adapter import ModelAgnosticLLMAdapter
 from bridge_stats.metrics_engine import compute_spatial_metrics
 from bridge_stats.routing_and_safety import (
@@ -230,3 +231,27 @@ def tidewatch_analyze(req: TidewatchAnalyzeRequest) -> dict:
         "hm_cols": venue.grid_width,
         "hm_rows": venue.grid_height,
     }
+
+
+def _get_latest_tick_index(year: VenueYear) -> int:
+    tdir = RUNTIME_DIR / "ticks" / year
+    if not tdir.exists():
+        return 5
+    ticks = [
+        int(f.stem.split("_")[1])
+        for f in tdir.glob("tick_*.json")
+        if f.stem.split("_")[1].isdigit()
+    ]
+    return max(ticks) if ticks else 5
+
+
+app.include_router(
+    create_live_compat_router(
+        load_or_compute_tick=_load_or_compute_tick,
+        get_latest_tick_index=_get_latest_tick_index,
+        get_modes=lambda: (
+            vision_adapter.resolve_active_mode(tick=0),
+            llm_adapter.resolve_active_mode(),
+        ),
+    )
+)

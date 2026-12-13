@@ -6,9 +6,9 @@
 }
 
 :root {
-  --tw-canvas: #0C0C0E;
-  --tw-surface: #141416;
-  --tw-surface-hover: #1C1C20;
+  --tw-canvas: #09090B;
+  --tw-surface: #121216;
+  --tw-surface-hover: #1A1A20;
   --tw-border: rgba(255, 255, 255, 0.08);
   --tw-border-active: rgba(255, 255, 255, 0.22);
   --tw-text: #F4F4F5;
@@ -30,7 +30,7 @@ body,
   min-height: 100%;
   width: 100%;
   margin: 0;
-  background-color: #0C0C0E;
+  background-color: #09090B;
   color: #F4F4F5;
   font-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -65,13 +65,13 @@ input[type="range"].tw-slider::-webkit-slider-thumb {
   margin-top: -4.5px;
   border-radius: 9999px;
   background: #FFFFFF;
-  border: 2px solid #0C0C0E;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
-  transition: transform 0.12s ease;
+  border: 2px solid #09090B;
+  box-shadow: 0 0 10px rgba(6, 182, 212, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.45);
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 input[type="range"].tw-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
+  transform: scale(1.25);
 }
 
 input[type="range"].tw-slider::-moz-range-track {
@@ -85,8 +85,8 @@ input[type="range"].tw-slider::-moz-range-thumb {
   height: 12px;
   border-radius: 9999px;
   background: #FFFFFF;
-  border: 2px solid #0C0C0E;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+  border: 2px solid #09090B;
+  box-shadow: 0 0 10px rgba(6, 182, 212, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.45);
 }
 
 /* Subtle custom scrollbars for dark panels */
@@ -108,7 +108,8 @@ input[type="range"].tw-slider::-moz-range-thumb {
   background: rgba(255, 255, 255, 0.24);
 }
 
-/* Animated dash flow for active ambulance route */
+/* ===== Spatial Overlay Animations ===== */
+
 @keyframes routeFlow {
   from {
     stroke-dashoffset: 24;
@@ -119,38 +120,37 @@ input[type="range"].tw-slider::-moz-range-thumb {
 }
 
 .animate-route-flow {
-  animation: routeFlow 0.9s linear infinite;
+  animation: routeFlow 0.85s linear infinite;
 }
 
-/* Subtle pulse for critical density / active incident beacon */
 @keyframes criticalPulse {
   0%, 100% {
-    opacity: 0.9;
+    opacity: 0.92;
     transform: scale(1);
   }
   50% {
     opacity: 0.45;
-    transform: scale(1.18);
+    transform: scale(1.2);
   }
 }
 
 .animate-critical-pulse {
-  animation: criticalPulse 1.8s ease-in-out infinite;
+  animation: criticalPulse 1.7s ease-in-out infinite;
   transform-box: fill-box;
   transform-origin: center;
 }
 
-/* ===== Photoshop-inspired Scroll Choreography & Cinematic Keyframes ===== */
+/* ===== Cinematic Story Choreography & Transitions ===== */
 
 @keyframes heroFadeUp {
   0% {
     opacity: 0;
-    transform: translateY(28px) scale(0.98);
-    filter: blur(8px);
+    transform: translate3d(0, 32px, 0) scale(0.975);
+    filter: blur(10px);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
     filter: blur(0);
   }
 }
@@ -172,7 +172,7 @@ input[type="range"].tw-slider::-moz-range-thumb {
     transform: translate3d(0, 0, 0) scale(1);
   }
   50% {
-    transform: translate3d(18px, -16px, 0) scale(1.06);
+    transform: translate3d(20px, -18px, 0) scale(1.06);
   }
 }
 
@@ -181,48 +181,193 @@ input[type="range"].tw-slider::-moz-range-thumb {
     transform: translateX(-140%) skewX(-20deg);
     opacity: 0;
   }
-  30% {
-    opacity: 0.35;
+  28% {
+    opacity: 0.42;
   }
   100% {
-    transform: translateX(260%) skewX(-20deg);
+    transform: translateX(270%) skewX(-20deg);
     opacity: 0;
   }
 }
 
+@keyframes stageEntrance {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 44px, 0) scale(0.965);
+    filter: blur(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+
+@keyframes spinePulse {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(420%);
+    opacity: 0;
+  }
+}
+
+@keyframes drawStroke {
+  from {
+    stroke-dashoffset: var(--path-len, 320);
+    opacity: 0.25;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes scanLaserSweep {
+  0% {
+    top: -4%;
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  90% {
+    opacity: 1;
+  }
+  100% {
+    top: 100%;
+    opacity: 0;
+  }
+}
+
+@keyframes radarSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes radarRingExpand {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes barGrow {
+  0% {
+    transform: scaleY(0.08);
+    opacity: 0.2;
+  }
+  100% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes gentleBob {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(5px);
+  }
+}
+
+@keyframes glowPulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
 .animate-hero-enter {
-  animation: heroFadeUp 0.85s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: heroFadeUp 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-hero-enter-delay-1 {
-  animation: heroFadeUp 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.1s both;
+  animation: heroFadeUp 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
 }
 
 .animate-hero-enter-delay-2 {
-  animation: heroFadeUp 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.2s both;
+  animation: heroFadeUp 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.24s both;
 }
 
 .animate-hero-enter-delay-3 {
-  animation: heroFadeUp 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.32s both;
+  animation: heroFadeUp 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.36s both;
+}
+
+.animate-hero-enter-delay-4 {
+  animation: heroFadeUp 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.5s both;
 }
 
 .tw-gradient-text {
-  background: linear-gradient(105deg, #FFFFFF 0%, #67E8F9 35%, #FFFFFF 55%, #FB923C 85%, #FFFFFF 100%);
-  background-size: 220% auto;
+  background: linear-gradient(108deg, #FFFFFF 0%, #67E8F9 28%, #A78BFA 52%, #FB923C 78%, #FFFFFF 100%);
+  background-size: 240% auto;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: shimmerText 7s ease-in-out infinite;
+  animation: shimmerText 8s ease-in-out infinite;
 }
 
 .tw-ambient-orb {
-  animation: floatAmbient 11s ease-in-out infinite;
+  animation: floatAmbient 12s ease-in-out infinite;
+}
+
+.tw-spine-pulse {
+  animation: spinePulse 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.tw-bob {
+  animation: gentleBob 2.2s ease-in-out infinite;
+}
+
+.tw-scan-laser {
+  animation: scanLaserSweep 1.9s ease-in-out infinite;
+}
+
+.tw-radar-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: radarSpin 6s linear infinite;
+}
+
+.tw-radar-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: radarRingExpand 2.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+/* Workspace Stage Entrance & Specular Light Sheen */
+.tw-stage-shell {
+  opacity: 0;
+  transform: translate3d(0, 44px, 0) scale(0.965);
+}
+
+.tw-stage-shell[data-revealed="true"] {
+  animation: stageEntrance 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .tw-frame-sheen {
   position: relative;
   overflow: hidden;
-  border-radius: 1rem;
+  border-radius: 1.125rem;
 }
 
 .tw-frame-sheen::after {
@@ -230,10 +375,11 @@ input[type="range"].tw-slider::-moz-range-thumb {
   position: absolute;
   inset: 0;
   pointer-events: none;
+  z-index: 30;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(255, 255, 255, 0.08) 45%,
+    rgba(255, 255, 255, 0.06) 45%,
     rgba(6, 182, 212, 0.16) 55%,
     transparent 100%
   );
@@ -242,24 +388,44 @@ input[type="range"].tw-slider::-moz-range-thumb {
 }
 
 .tw-frame-sheen[data-revealed="true"]::after {
-  animation: sheenSweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) 0.15s 1 forwards;
+  animation: sheenSweep 1.4s cubic-bezier(0.22, 1, 0.36, 1) 0.2s 1 forwards;
 }
 
-/* Scroll-driven header reveal */
+/* Scroll-driven header & chapter interlude reveals */
 .tw-reveal-header {
   opacity: 0;
-  transform: translateY(28px);
-  filter: blur(6px);
+  transform: translate3d(0, 32px, 0);
+  filter: blur(8px);
   transition:
-    opacity 0.75s cubic-bezier(0.16, 1, 0.3, 1),
-    transform 0.75s cubic-bezier(0.16, 1, 0.3, 1),
-    filter 0.75s cubic-bezier(0.16, 1, 0.3, 1);
+    opacity 0.85s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.85s cubic-bezier(0.16, 1, 0.3, 1),
+    filter 0.85s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .tw-reveal-header[data-revealed="true"] {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate3d(0, 0, 0);
   filter: blur(0);
+}
+
+/* Animated SVG line-draw triggered on chapter reveal */
+.tw-draw-line {
+  stroke-dasharray: var(--path-len, 320);
+  stroke-dashoffset: var(--path-len, 320);
+}
+
+[data-revealed="true"] .tw-draw-line {
+  animation: drawStroke 1.5s cubic-bezier(0.22, 1, 0.36, 1) var(--draw-delay, 0.15s) forwards;
+}
+
+.tw-rise-bar {
+  transform-origin: bottom;
+  transform: scaleY(0.08);
+  opacity: 0.2;
+}
+
+[data-revealed="true"] .tw-rise-bar {
+  animation: barGrow 1.1s cubic-bezier(0.16, 1, 0.3, 1) var(--bar-delay, 0.2s) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -267,15 +433,32 @@ input[type="range"].tw-slider::-moz-range-thumb {
   .animate-hero-enter-delay-1,
   .animate-hero-enter-delay-2,
   .animate-hero-enter-delay-3,
+  .animate-hero-enter-delay-4,
   .tw-gradient-text,
   .tw-ambient-orb,
-  .tw-frame-sheen[data-revealed="true"]::after {
+  .tw-spine-pulse,
+  .tw-bob,
+  .tw-scan-laser,
+  .tw-radar-spin,
+  .tw-radar-ring,
+  .tw-frame-sheen[data-revealed="true"]::after,
+  .tw-stage-shell[data-revealed="true"],
+  [data-revealed="true"] .tw-draw-line,
+  [data-revealed="true"] .tw-rise-bar {
     animation: none !important;
   }
-  .tw-reveal-header {
+  .tw-reveal-header,
+  .tw-stage-shell {
     opacity: 1 !important;
     transform: none !important;
     filter: none !important;
     transition: none !important;
+  }
+  .tw-draw-line {
+    stroke-dashoffset: 0 !important;
+  }
+  .tw-rise-bar {
+    transform: scaleY(1) !important;
+    opacity: 1 !important;
   }
 }

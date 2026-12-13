@@ -441,7 +441,7 @@ export default function App() {
   const showSimLoading = mode === 'simulate' && (!connected || !telemetry);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#09090B] text-[#e4e4e7] overflow-hidden">
       <TopBar />
       <div className="relative flex-1 flex min-h-0">
         <ToolPalette />
@@ -449,7 +449,7 @@ export default function App() {
         {mode === 'edit' ? <InspectorPanel /> : <TelemetryPanel />}
 
         {showSimLoading && (
-          <div className="absolute inset-0 z-40 bg-[#18181a]/85 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2.5 select-none">
+          <div className="absolute inset-0 z-40 bg-[#09090B]/88 backdrop-blur-sm flex flex-col items-center justify-center gap-2.5 select-none">
             <TidewatchLogo className="w-8 h-8 text-white animate-pulse" />
             <div className="text-xs font-mono tracking-wider text-white">
               {connected ? 'INITIALIZING SIMULATION…' : 'CONNECTING TO RUST ENGINE…'}

@@ -24,6 +24,7 @@ import {
   type AdTimeWindowId,
   type InspectorTab,
 } from '../state/useLiveStore';
+import { LiveStatisticsTab } from './LiveStatisticsTab';
 
 function downloadFile(filename: string, mime: string, content: string) {
   const blob = new Blob([content], { type: mime });
@@ -118,15 +119,16 @@ export function LiveInspector() {
   };
 
   const tabs: { id: InspectorTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'ops', label: 'Live Ops', icon: Activity },
-    { id: 'ads', label: 'Ad Value', icon: BarChart3 },
-    { id: 'proof', label: 'ML Proof', icon: Camera },
+    { id: 'ops', label: 'Ops', icon: Activity },
+    { id: 'stats', label: 'Stats', icon: ShieldAlert },
+    { id: 'ads', label: 'Ads', icon: BarChart3 },
+    { id: 'proof', label: 'Proof', icon: Camera },
   ];
 
   return (
     <aside className="w-80 shrink-0 border-l border-[#2e2e32] bg-[#1f1f22] flex flex-col min-h-0 text-[#d4d4d4] select-none">
       {/* Inspector Tab Bar */}
-      <div className="grid grid-cols-3 border-b border-[#2e2e32] bg-[#18181b] p-1 gap-1 shrink-0">
+      <div className="grid grid-cols-4 border-b border-[#2e2e32] bg-[#18181b] p-1 gap-1 shrink-0">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = inspectorTab === tab.id;
@@ -150,6 +152,10 @@ export function LiveInspector() {
 
       {/* Scrollable Tab Content */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
+        {inspectorTab === 'stats' && (
+          <LiveStatisticsTab tick={currentTick?.tick ?? 5} />
+        )}
+
         {inspectorTab === 'ops' && (
           <>
             {/* Heatmap Opacity (reusing @sim/components/CadControls CadSlider) */}

@@ -91,7 +91,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#1e1e1e] text-[#d4d4d4] overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#09090B] text-[#e4e4e7] overflow-hidden">
       <LiveTopBar />
 
       {/* Visible Source Status Banner when Offline or Stale */}

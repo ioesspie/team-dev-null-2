@@ -181,7 +181,7 @@ export interface TimelineSparkPoint {
   alertCount: number;
 }
 
-export type AppView = 'home' | 'live-ops' | 'business-ads' | 'model-proof' | 'simulator';
+export type AppView = 'home' | 'live-ops' | 'business-ads' | 'model-proof' | 'simulator' | 'download';
 
 export type ActiveTool = 'select' | 'medic';
 

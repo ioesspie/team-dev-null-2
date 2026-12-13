@@ -1,6 +1,7 @@
 import {
   BOTTLENECK_TICK,
   CELL_AREA_M2,
+  CELL_M,
   GRID_CELLS,
   GRID_H,
   GRID_W,
@@ -267,14 +268,108 @@ export function generateMockGridForTick(
   };
 }
 
+export function generateCustomVenueGridForTick(
+  tick: number,
+  venue: VenueConfig,
+  coverageMask: Uint8Array,
+): { grid: Float32Array; totalAttendance: number; peakDensity: number } {
+  const t = Math.max(0, Math.min(TIMELINE_TICK_COUNT - 1, Math.round(tick)));
+  const eveningWave = 0.35 + 0.65 * Math.exp(-Math.pow((t - 21) / 14, 2));
+  const headlinerSurge = Math.exp(-Math.pow((t - 21) / 4.2, 2));
+
+  const blobs: GaussianBlob[] = [];
+  const cellM = venue.cellSizeM || CELL_M;
+
+  // Crowd clusters in front of every Builder stage
+  for (let i = 0; i < venue.cadLayout.stages.length; i++) {
+    const st = venue.cadLayout.stages[i];
+    const cx = (st.x + st.width * 0.5) / cellM;
+    const cy = Math.min(GRID_H - 6, (st.y + st.height + 14) / cellM);
+    const isMain = st.kind === 'main' || i === 0;
+    const peak = isMain
+      ? 2.2 * eveningWave + 3.4 * headlinerSurge
+      : 1.8 * eveningWave + 1.1 * (1 - headlinerSurge * 0.4);
+    blobs.push({
+      cx,
+      cy,
+      sx: Math.max(10, (st.width / cellM) * 0.65),
+      sy: Math.max(9, (st.height / cellM) * 0.9),
+      peakPplM2: peak,
+    });
+  }
+
+  // Secondary clusters at Builder ad spots / attractions
+  for (const ad of venue.cadLayout.ad_spots) {
+    blobs.push({
+      cx: ad.x / cellM,
+      cy: ad.y / cellM,
+      sx: 9,
+      sy: 9,
+      peakPplM2: (0.9 + (ad.pull_strength ?? 0.5) * 1.1) * eveningWave,
+    });
+  }
+
+  // Fallback center cluster if canvas is empty
+  if (blobs.length === 0) {
+    blobs.push({ cx: GRID_W * 0.5, cy: GRID_H * 0.5, sx: 22, sy: 18, peakPplM2: 3.2 * eveningWave });
+  }
+
+  const grid = new Float32Array(GRID_CELLS);
+  let totalPeople = 0;
+  let peakPplM2 = 0;
+
+  for (let y = 0; y < GRID_H; y++) {
+    const rowOff = y * GRID_W;
+    for (let x = 0; x < GRID_W; x++) {
+      const idx = rowOff + x;
+      if (coverageMask[idx] === 0) {
+        grid[idx] = 0;
+        continue;
+      }
+
+      let densityPplM2 = 0.08 * eveningWave;
+      for (let b = 0; b < blobs.length; b++) {
+        const blob = blobs[b];
+        const dx = (x - blob.cx) / blob.sx;
+        const dy = (y - blob.cy) / blob.sy;
+        const dist2 = dx * dx + dy * dy;
+        if (dist2 < 10) {
+          densityPplM2 += blob.peakPplM2 * Math.exp(-0.5 * dist2);
+        }
+      }
+
+      if (densityPplM2 > 6.6) densityPplM2 = 6.6;
+      if (densityPplM2 > peakPplM2) peakPplM2 = densityPplM2;
+      const cellPeople = densityPplM2 * CELL_AREA_M2;
+      grid[idx] = cellPeople;
+      totalPeople += cellPeople;
+    }
+  }
+
+  return {
+    grid,
+    totalAttendance: Math.round(totalPeople),
+    peakDensity: Number(peakPplM2.toFixed(2)),
+  };
+}
+
 export class MockSource implements DensitySource {
   readonly mode = 'mock' as const;
+  private venue: VenueConfig;
   private coverageMask: Uint8Array;
   private cache = new Map<number, DensityTick>();
   private summaries: TickSummary[] = [];
 
   constructor(venue: VenueConfig = BEACH_PLEASE_VENUE) {
+    this.venue = venue;
     this.coverageMask = buildCameraCoverageMask(venue);
+  }
+
+  private generateTick(t: number) {
+    if (this.venue.id !== BEACH_PLEASE_VENUE.id) {
+      return generateCustomVenueGridForTick(t, this.venue, this.coverageMask);
+    }
+    return generateMockGridForTick(t, this.coverageMask);
   }
 
   async init(): Promise<void> {
@@ -282,7 +377,7 @@ export class MockSource implements DensitySource {
     // Precompute timeline summaries deterministically (fast: 43 ticks)
     const list: TickSummary[] = [];
     for (let t = 0; t < TIMELINE_TICK_COUNT; t++) {
-      const generated = generateMockGridForTick(t, this.coverageMask);
+      const generated = this.generateTick(t);
       const festivalTime = tickToFestivalTime(t);
       list.push({
         tick: t,
@@ -322,7 +417,7 @@ export class MockSource implements DensitySource {
     if (cached) {
       return { ...cached, timestampMs: Date.now() };
     }
-    const generated = generateMockGridForTick(clamped, this.coverageMask);
+    const generated = this.generateTick(clamped);
     const entry: DensityTick = {
       tick: clamped,
       festivalTime: tickToFestivalTime(clamped),
@@ -345,7 +440,7 @@ export class MockSource implements DensitySource {
   }
 
   getFrameEntry(tick: number, cameraId: string): FrameIndexEntry | null {
-    const cam = BEACH_PLEASE_VENUE.cameras.find((c) => c.id === cameraId);
+    const cam = this.venue.cameras.find((c) => c.id === cameraId);
     if (!cam) return null;
     const cached = this.cache.get(Math.max(0, Math.min(TIMELINE_TICK_COUNT - 1, tick)));
     let predictedCount = 0;

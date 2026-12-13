@@ -42,6 +42,8 @@ interface SpatialViewportProps {
   activeRoute: RouteResponse | null;
   selectedAlternativeId: string | null;
   onSelectAlternative?: (altId: string | null) => void;
+  /** When true (standalone desktop app), plain mouse-wheel zooms directly without needing Ctrl/Cmd */
+  directWheelZoom?: boolean;
   children?: React.ReactNode;
 }
 
@@ -67,6 +69,7 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
       activeRoute,
       selectedAlternativeId,
       onSelectAlternative,
+      directWheelZoom = false,
       children,
     },
     ref,
@@ -135,14 +138,14 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
       return () => ro.disconnect();
     }, [venue.width, venue.height]);
 
-    // Pre-render static walkable/non-walkable terrain texture onto offscreen canvas
+    // Pre-render smooth HD venue terrain onto an upscaled offscreen canvas (eliminates blocky nearest-neighbor pixels!)
     useEffect(() => {
-      const off = document.createElement('canvas');
-      off.width = venue.width;
-      off.height = venue.height;
-      const ctx = off.getContext('2d');
-      if (!ctx) return;
-      const img = ctx.createImageData(venue.width, venue.height);
+      const raw = document.createElement('canvas');
+      raw.width = venue.width;
+      raw.height = venue.height;
+      const rawCtx = raw.getContext('2d');
+      if (!rawCtx) return;
+      const img = rawCtx.createImageData(venue.width, venue.height);
       const data = img.data;
 
       for (let y = 0; y < venue.height; y++) {
@@ -150,44 +153,55 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
           const idx = y * venue.width + x;
           const p = idx * 4;
           if (venue.walkable_mask[idx] === 1) {
-            // Walkable ground: matte graphite slightly brighter than outer #0C0C0E canvas
-            data[p] = 20;
+            // Walkable ground: deep obsidian surface
+            data[p] = 19;
             data[p + 1] = 20;
-            data[p + 2] = 24;
+            data[p + 2] = 26;
             data[p + 3] = 255;
           } else if (y >= Math.floor(venue.height * 0.87)) {
-            // Coastal shoreline water along south border
-            data[p] = 10;
-            data[p + 1] = 24;
-            data[p + 2] = 32;
+            // Coastal shoreline water along south border with subtle depth gradient
+            const depth = Math.min(1, (y - venue.height * 0.87) / Math.max(1, venue.height * 0.13));
+            data[p] = Math.round(9 - depth * 3);
+            data[p + 1] = Math.round(28 - depth * 8);
+            data[p + 2] = Math.round(40 - depth * 8);
             data[p + 3] = 255;
           } else {
             // Structural obstacle / stage deck / perimeter fence
-            data[p] = 32;
-            data[p + 1] = 32;
-            data[p + 2] = 38;
+            data[p] = 34;
+            data[p + 1] = 36;
+            data[p + 2] = 46;
             data[p + 3] = 255;
           }
         }
       }
-      ctx.putImageData(img, 0, 0);
-      terrainOffscreenRef.current = off;
+      rawCtx.putImageData(img, 0, 0);
+
+      // Upscale 3x with smooth anti-aliased filtering so terrain edges look crisp on Retina displays
+      const scale = 3;
+      const hd = document.createElement('canvas');
+      hd.width = venue.width * scale;
+      hd.height = venue.height * scale;
+      const hdCtx = hd.getContext('2d');
+      if (hdCtx) {
+        hdCtx.imageSmoothingEnabled = true;
+        hdCtx.imageSmoothingQuality = 'high';
+        hdCtx.drawImage(raw, 0, 0, hd.width, hd.height);
+        terrainOffscreenRef.current = hd;
+      } else {
+        terrainOffscreenRef.current = raw;
+      }
     }, [venue]);
 
-    // Render density heatmap offscreen canvas whenever densityFrame changes
+    // Render silky-smooth Gaussian-blurred HD density heatmap offscreen canvas whenever densityFrame changes
     useEffect(() => {
       if (!densityFrame) return;
-      let off = heatmapOffscreenRef.current;
-      if (!off || off.width !== densityFrame.width || off.height !== densityFrame.height) {
-        off = document.createElement('canvas');
-        off.width = densityFrame.width;
-        off.height = densityFrame.height;
-        heatmapOffscreenRef.current = off;
-      }
-      const ctx = off.getContext('2d');
-      if (!ctx) return;
+      const raw = document.createElement('canvas');
+      raw.width = densityFrame.width;
+      raw.height = densityFrame.height;
+      const rawCtx = raw.getContext('2d');
+      if (!rawCtx) return;
 
-      const img = ctx.createImageData(densityFrame.width, densityFrame.height);
+      const img = rawCtx.createImageData(densityFrame.width, densityFrame.height);
       const out = img.data;
       const src = densityFrame.data;
 
@@ -199,7 +213,35 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
         out[p + 2] = b;
         out[p + 3] = a;
       }
-      ctx.putImageData(img, 0, 0);
+      rawCtx.putImageData(img, 0, 0);
+
+      // Upscale 4x + Gaussian blur so crowd density looks liquid-smooth instead of blocky grid pixels
+      const up = 4;
+      const targetW = densityFrame.width * up;
+      const targetH = densityFrame.height * up;
+      let off = heatmapOffscreenRef.current;
+      if (!off || off.width !== targetW || off.height !== targetH) {
+        off = document.createElement('canvas');
+        off.width = targetW;
+        off.height = targetH;
+        heatmapOffscreenRef.current = off;
+      }
+      const ctx = off.getContext('2d');
+      if (!ctx) return;
+
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.save();
+      ctx.filter = 'blur(5px)';
+      ctx.drawImage(raw, 0, 0, targetW, targetH);
+      ctx.restore();
+      // Subtle crisp core pass so sharp bottlenecks stay accurate while edges stay silky
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      ctx.filter = 'blur(1.5px)';
+      ctx.drawImage(raw, 0, 0, targetW, targetH);
+      ctx.restore();
     }, [densityFrame]);
 
     // Draw main HTML5 Canvas scene (background grid, terrain, heatmap) using shared camera transform
@@ -265,9 +307,10 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
       ctx.translate(camera.panX, camera.panY);
       ctx.scale(camera.scale, camera.scale);
 
-      // 1. Base venue terrain (pixel-accurate walkable & non-walkable cells)
+      // 1. Base venue terrain (smooth HD anti-aliased terrain surface)
       if (terrainOffscreenRef.current) {
-        ctx.imageSmoothingEnabled = false;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(terrainOffscreenRef.current, 0, 0, venue.width, venue.height);
       }
 
@@ -330,12 +373,12 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
       if (!el) return;
 
       const onNativeWheel = (e: WheelEvent) => {
-        if (!e.ctrlKey && !e.metaKey) return;
+        if (!directWheelZoom && !e.ctrlKey && !e.metaKey) return;
         e.preventDefault();
         const rect = el.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
-        const factor = Math.max(0.78, Math.min(1.28, Math.exp(-e.deltaY * 0.01)));
+        const factor = Math.max(0.78, Math.min(1.28, Math.exp(-e.deltaY * 0.008)));
         setCamera((c) => zoomCameraAt(c, sx, sy, factor));
       };
 
@@ -348,7 +391,7 @@ export const SpatialViewport = forwardRef<SpatialViewportHandle, SpatialViewport
           panRafRef.current = null;
         }
       };
-    }, []);
+    }, [directWheelZoom]);
 
     // Pointer down (pan via drag or middle-click; click-to-place incident in medic mode)
     const handlePointerDown = useCallback(

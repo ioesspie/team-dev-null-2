@@ -67,7 +67,7 @@ export function InspectorPanel({
 }: InspectorPanelProps) {
   if (collapsed) {
     return (
-      <aside className="w-[38px] shrink-0 bg-[#141416] border-l border-white/[0.08] flex flex-col items-center py-2.5 gap-3 z-20">
+      <aside className="w-[40px] shrink-0 bg-[#121216] border-l border-white/[0.07] flex flex-col items-center py-2.5 gap-3 z-20">
         <button
           type="button"
           onClick={onToggleCollapse}
@@ -132,11 +132,11 @@ export function InspectorPanel({
   })();
 
   return (
-    <aside className="w-[320px] shrink-0 bg-[#141416] border-l border-white/[0.08] flex flex-col min-h-0 z-20">
+    <aside className="w-[320px] shrink-0 bg-[#121216] border-l border-white/[0.07] flex flex-col min-h-0 z-20">
       {/* Inspector Header */}
-      <div className="h-[36px] shrink-0 px-3 border-b border-white/[0.08] flex items-center justify-between">
+      <div className="h-[38px] shrink-0 px-3.5 border-b border-white/[0.07] flex items-center justify-between">
         <span className="text-[10px] font-mono uppercase tracking-[0.16em] text-zinc-400">
-          Operations Inspector
+          Live Inspector
         </span>
         <button
           type="button"

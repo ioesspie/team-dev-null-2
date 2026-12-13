@@ -316,7 +316,7 @@ export function ToolPalette() {
   return (
     <aside
       ref={containerRef}
-      className="relative z-30 w-14 shrink-0 border-r border-[#2e2e32] bg-[#1f1f22] py-2.5 px-1.5 flex flex-col items-center gap-2 select-none"
+      className="relative z-30 w-14 shrink-0 border-r border-white/[0.08] bg-[#121216] py-2.5 px-1.5 flex flex-col items-center gap-2 select-none"
     >
       {CATEGORIES.map((cat) => {
         const normalizedActive: EditorTool = isPatrolTool(activeTool)
@@ -357,10 +357,10 @@ export function ToolPalette() {
                   ? `${repOption.label} (${repOption.shortcut}) — Click for options`
                   : `${repOption.label} (${repOption.shortcut})`
               }
-              className={`relative w-10 h-10 rounded-md flex flex-col items-center justify-center gap-0.5 border transition ${
+              className={`relative w-10 h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 border transition-all cursor-pointer ${
                 isCatActive || isOpen
-                  ? 'bg-[#313137] text-white border-[#63636e] shadow-sm'
-                  : 'bg-[#161618] text-[#9c9ca4] hover:text-white hover:bg-[#28282d] border-[#2e2e34]'
+                  ? 'bg-white/[0.1] text-white border-cyan-400/40 shadow-[0_0_16px_rgba(6,182,212,0.14)]'
+                  : 'bg-[#09090B]/70 text-zinc-400 hover:text-white hover:bg-white/[0.06] border-white/[0.07]'
               }`}
             >
               {isCatActive && (
@@ -381,7 +381,7 @@ export function ToolPalette() {
 
             {/* Flyout Popup Drawer */}
             {hasDrawer && isOpen && (
-              <div className="absolute left-full top-0 ml-2 w-60 rounded-md border border-[#3c3c44] bg-[#202024]/98 backdrop-blur-md shadow-2xl p-1.5 space-y-1 z-50">
+              <div className="tw-drawer-pop absolute left-full top-0 ml-2 w-60 rounded-xl border border-white/[0.12] bg-[#121216]/96 backdrop-blur-xl shadow-2xl p-1.5 space-y-1 z-50">
                 <div className="px-2 py-1 text-[9px] font-mono uppercase tracking-wider text-[#7e7e82] border-b border-[#323234]">
                   {cat.label} TOOLS
                 </div>
