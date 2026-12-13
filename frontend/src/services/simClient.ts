@@ -11,6 +11,24 @@ type TelemetryListener = (telemetry: TelemetrySnapshot) => void;
 type LayoutSyncListener = (layout: FestivalLayout) => void;
 type StatusListener = (connected: boolean) => void;
 
+const EMBED_MAX_CROWD_SIZE = 800;
+
+function isEmbedSimMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URLSearchParams(window.location.search).get('embed') === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function clampSimConfig(config: SimConfig): SimConfig {
+  if (isEmbedSimMode() && config.target_crowd_size > EMBED_MAX_CROWD_SIZE) {
+    return { ...config, target_crowd_size: EMBED_MAX_CROWD_SIZE };
+  }
+  return config;
+}
+
 const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:3001/ws/sim';
 
 export class SimClient {
@@ -86,7 +104,10 @@ export class SimClient {
   }
 
   loadLayout(layout: FestivalLayout) {
-    this.send({ type: 'load_layout', layout });
+    const safeLayout = isEmbedSimMode()
+      ? { ...layout, config: clampSimConfig(layout.config) }
+      : layout;
+    this.send({ type: 'load_layout', layout: safeLayout });
   }
 
   start() {
@@ -130,7 +151,7 @@ export class SimClient {
   }
 
   updateConfig(config: SimConfig) {
-    this.send({ type: 'update_config', config });
+    this.send({ type: 'update_config', config: clampSimConfig(config) });
   }
 
   onFrame(cb: FrameListener) {

@@ -113,6 +113,15 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
     void fetchStats();
   }, [fetchStats]);
 
+  // Auto-retry while the local Safety AI server (.venv) is starting up
+  useEffect(() => {
+    if (!error || data) return;
+    const id = window.setInterval(() => {
+      void fetchStats();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [error, data, fetchStats]);
+
   // Clean up object URL on unmount/change
   useEffect(() => {
     return () => {

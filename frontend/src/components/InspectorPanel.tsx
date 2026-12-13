@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { simClient } from '../services/simClient';
-import { useFestivalStore } from '../store/useFestivalStore';
+import { EMBED_MAX_CROWD_SIZE, isEmbedMode, useFestivalStore } from '../store/useFestivalStore';
 import { CadSlider, CadStepper } from './CadControls';
 import { defaultAttractionCapacity } from '../utils/attractions';
 
@@ -1323,11 +1323,13 @@ export function InspectorPanel() {
             displayValue={`${layout.config.target_crowd_size}`}
             value={layout.config.target_crowd_size}
             min={10}
-            max={4000}
+            max={isEmbedMode() ? EMBED_MAX_CROWD_SIZE : 4000}
             step={10}
             onChange={(target_crowd_size) => {
-              updateConfig({ target_crowd_size });
-              simClient.updateConfig({ ...layout.config, target_crowd_size });
+              const maxPpl = isEmbedMode() ? EMBED_MAX_CROWD_SIZE : 4000;
+              const clamped = Math.max(10, Math.min(maxPpl, target_crowd_size));
+              updateConfig({ target_crowd_size: clamped });
+              simClient.updateConfig({ ...layout.config, target_crowd_size: clamped });
             }}
           />
 

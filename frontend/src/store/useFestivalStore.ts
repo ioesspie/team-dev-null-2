@@ -246,6 +246,8 @@ function loadSavedSession(): SavedSession | null {
   return null;
 }
 
+export const EMBED_MAX_CROWD_SIZE = 800;
+
 export function isEmbedMode(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -253,6 +255,18 @@ export function isEmbedMode(): boolean {
   } catch {
     return false;
   }
+}
+
+export function clampCrowdSizeForMode(size: number, defaultMax = 5000): number {
+  const max = isEmbedMode() ? EMBED_MAX_CROWD_SIZE : defaultMax;
+  return Math.max(10, Math.min(max, Math.round(size)));
+}
+
+function clampLayoutForMode(layout: FestivalLayout): FestivalLayout {
+  if (isEmbedMode() && layout.config.target_crowd_size > EMBED_MAX_CROWD_SIZE) {
+    layout.config.target_crowd_size = EMBED_MAX_CROWD_SIZE;
+  }
+  return layout;
 }
 
 export function createEmptyLayout(): FestivalLayout {
@@ -269,7 +283,7 @@ export function createEmptyLayout(): FestivalLayout {
     ad_spots: [],
     gates: [],
     config: {
-      target_crowd_size: 1200,
+      target_crowd_size: isEmbedMode() ? EMBED_MAX_CROWD_SIZE : 1200,
       difficult_ratio: 0.3,
       vip_ratio: 0.1,
       injury_density_threshold: 4.5,
@@ -493,14 +507,14 @@ export const useFestivalStore = create<FestivalState>((set) => ({
     }),
 
   syncLayoutFromServer: (layout) =>
-    set({ layout: normalizeLands(deepClone(layout)) }),
+    set({ layout: clampLayoutForMode(normalizeLands(deepClone(layout))) }),
 
   loadPreset: (presetId) =>
     set((state) => {
       const found = PRESETS.find((p) => p.id === presetId);
       if (!found) return state;
       return {
-        ...commit(state, normalizeLands(deepClone(found.layout))),
+        ...commit(state, clampLayoutForMode(normalizeLands(deepClone(found.layout)))),
         selectedId: null,
         selectedIds: [],
         selectedEdge: null,
@@ -980,6 +994,7 @@ export const useFestivalStore = create<FestivalState>((set) => ({
     set((state) => {
       const next = deepClone(state.layout);
       Object.assign(next.config, patch);
+      clampLayoutForMode(next);
       return { layout: next };
     }),
 

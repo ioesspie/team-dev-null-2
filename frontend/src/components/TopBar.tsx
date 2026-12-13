@@ -23,7 +23,7 @@ import {
 import { saveRecentProject } from '../services/recents';
 import { simClient } from '../services/simClient';
 import { syncLiveLayout } from '../services/statsClient';
-import { isEmbedMode, type SimLayerVisibility, useFestivalStore } from '../store/useFestivalStore';
+import { EMBED_MAX_CROWD_SIZE, isEmbedMode, type SimLayerVisibility, useFestivalStore } from '../store/useFestivalStore';
 import type { FestivalLayout, FestivalScenario } from '../types/festival';
 import { PhotoImportModal } from './PhotoImportModal';
 import { TidewatchLogo } from './TidewatchLogo';
@@ -377,11 +377,12 @@ export function TopBar() {
             <input
               type="number"
               min={10}
-              max={5000}
+              max={embedded ? EMBED_MAX_CROWD_SIZE : 5000}
               step={10}
               value={layout.config.target_crowd_size}
               onChange={(e) => {
-                const val = Math.max(10, Math.min(5000, Number(e.target.value) || 10));
+                const maxPpl = embedded ? EMBED_MAX_CROWD_SIZE : 5000;
+                const val = Math.max(10, Math.min(maxPpl, Number(e.target.value) || 10));
                 updateConfig({ target_crowd_size: val });
                 simClient.updateConfig({ ...layout.config, target_crowd_size: val });
               }}

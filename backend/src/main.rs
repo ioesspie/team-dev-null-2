@@ -5,12 +5,14 @@ mod sim;
 mod vision;
 mod ws;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -40,8 +42,21 @@ async fn main() {
     let auto_open = !args.iter().any(|a| a == "--no-open")
         && (args.iter().any(|a| a == "--open") || is_macos_app_bundle() || web_root.is_some());
 
+    let shutdown_notify = Arc::new(Notify::new());
+    let shutdown_for_route = shutdown_notify.clone();
+
     let mut app = Router::new()
         .route("/api/health", get(health))
+        .route(
+            "/api/shutdown",
+            post(move || {
+                let notify = shutdown_for_route.clone();
+                async move {
+                    notify.notify_one();
+                    Json(json!({ "status": "shutting_down" }))
+                }
+            }),
+        )
         .route("/api/layout", get(get_layout))
         .route("/api/mcp/info", get(mcp_info))
         .route("/api/import-photo", post(import_photo_handler))
@@ -92,11 +107,29 @@ async fn main() {
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(err) => {
-            eprintln!("Port 3001 is already in use ({err}). Opening existing Tidewatch Studio...");
-            if auto_open {
-                open_browser("http://localhost:3001/");
+            eprintln!("Port 3001 is already in use ({err}). Requesting previous Tidewatch instance to yield...");
+            request_existing_shutdown();
+            let mut rebound = None;
+            for _ in 0..12 {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                if let Ok(l) = tokio::net::TcpListener::bind(addr).await {
+                    rebound = Some(l);
+                    break;
+                }
             }
-            return;
+            match rebound {
+                Some(l) => l,
+                None => {
+                    eprintln!("Port 3001 remained busy. Opening existing Tidewatch Studio...");
+                    if web_root.is_some() {
+                        maybe_spawn_statistics_server();
+                    }
+                    if auto_open {
+                        open_browser("http://localhost:3001/");
+                    }
+                    return;
+                }
+            }
         }
     };
 
@@ -111,7 +144,25 @@ async fn main() {
             open_browser(url);
         });
     }
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown_notify.notified().await;
+        })
+        .await
+        .unwrap();
+}
+
+fn request_existing_shutdown() {
+    use std::io::Write;
+    if let Ok(mut stream) = std::net::TcpStream::connect_timeout(
+        &"127.0.0.1:3001".parse().unwrap(),
+        std::time::Duration::from_millis(300),
+    ) {
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(300)));
+        let _ = stream.write_all(
+            b"POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    }
 }
 
 fn resolve_statistics_root() -> Option<PathBuf> {
@@ -130,6 +181,79 @@ fn resolve_statistics_root() -> Option<PathBuf> {
     None
 }
 
+fn resolve_writable_app_data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("Tidewatch");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(local).join("Tidewatch");
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            return PathBuf::from(profile).join(".tidewatch");
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("tidewatch");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("tidewatch");
+        }
+    }
+    std::env::temp_dir().join("tidewatch-data")
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) {
+    if let Ok(entries) = std::fs::read_dir(src) {
+        let _ = std::fs::create_dir_all(dst);
+        for entry in entries.flatten() {
+            let src_path = entry.path();
+            let dst_path = dst.join(entry.file_name());
+            if src_path.is_dir() {
+                copy_dir_recursive(&src_path, &dst_path);
+            } else if !dst_path.exists() {
+                let _ = std::fs::copy(&src_path, &dst_path);
+            }
+        }
+    }
+}
+
+fn venv_has_required_packages(venv_py: &Path) -> bool {
+    if !venv_py.is_file() {
+        return false;
+    }
+    std::process::Command::new(venv_py)
+        .args(["-c", "import uvicorn, fastapi, pydantic, numpy"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn open_log_stdio(log_path: &Path) -> std::process::Stdio {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null())
+}
+
 fn maybe_spawn_statistics_server() {
     let Some(stats_dir) = resolve_statistics_root() else {
         return;
@@ -138,35 +262,151 @@ fn maybe_spawn_statistics_server() {
         return;
     }
     std::thread::spawn(move || {
-        #[cfg(target_os = "windows")]
-        let venv_py = stats_dir.join(".venv").join("Scripts").join("python.exe");
-        #[cfg(not(target_os = "windows"))]
-        let venv_py = stats_dir.join(".venv").join("bin").join("python");
+        // Always put .venv & runtime_data in a writable user data directory
+        // (macOS App Translocation mounts .app bundles read-only!).
+        let app_data = resolve_writable_app_data_dir();
+        let _ = std::fs::create_dir_all(&app_data);
+        let log_path = app_data.join("stats-server.log");
 
-        if !venv_py.is_file() {
-            let candidates: &[&str] = if cfg!(target_os = "windows") {
-                &["python", "py"]
-            } else {
-                &["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3", "python3"]
-            };
-            for py in candidates {
-                let ok = std::process::Command::new(py)
-                    .args(["-m", "venv", ".venv"])
-                    .current_dir(&stats_dir)
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-                if ok && venv_py.is_file() {
-                    let _ = std::process::Command::new(&venv_py)
-                        .args(["-m", "pip", "install", "-q", "-r", "requirements.txt"])
-                        .current_dir(&stats_dir)
-                        .status();
-                    break;
+        let runtime_data_dir = app_data.join("runtime_data");
+        let bundled_runtime = stats_dir.join("runtime_data");
+        if bundled_runtime.is_dir() {
+            copy_dir_recursive(&bundled_runtime, &runtime_data_dir);
+        } else {
+            let _ = std::fs::create_dir_all(&runtime_data_dir);
+        }
+
+        let venv_dir = app_data.join(".venv");
+        #[cfg(target_os = "windows")]
+        let venv_py = venv_dir.join("Scripts").join("python.exe");
+        #[cfg(not(target_os = "windows"))]
+        let venv_py = venv_dir.join("bin").join("python");
+
+        let req_file = stats_dir.join("requirements.txt");
+
+        // Write a tiny sitecustomize.py shim in app_data/py_shim so pip never crashes
+        // on macOS builds where Homebrew Python has a libexpat mismatch / empty platform.mac_ver().
+        let shim_dir = app_data.join("py_shim");
+        let _ = std::fs::create_dir_all(&shim_dir);
+        let _ = std::fs::write(
+            shim_dir.join("sitecustomize.py"),
+            concat!(
+                "import platform, sys, types\n",
+                "try:\n",
+                "    import pyexpat\n",
+                "except ImportError:\n",
+                "    m = types.ModuleType('pyexpat')\n",
+                "    m.ExpatError = Exception\n",
+                "    m.error = Exception\n",
+                "    m.errors = types.ModuleType('pyexpat.errors')\n",
+                "    m.model = types.ModuleType('pyexpat.model')\n",
+                "    m.ParserCreate = lambda *a, **k: None\n",
+                "    sys.modules['pyexpat'] = m\n",
+                "    platform.mac_ver = lambda *a, **k: ('15.0', ('', '', ''), platform.machine())\n",
+                "if hasattr(platform, 'mac_ver') and not platform.mac_ver()[0]:\n",
+                "    platform.mac_ver = lambda *a, **k: ('15.0', ('', '', ''), platform.machine())\n",
+            ),
+        );
+
+        if !venv_has_required_packages(&venv_py) {
+            // If a venv exists but is missing packages, try installing first before recreating
+            if venv_py.is_file() && req_file.is_file() {
+                let _ = std::process::Command::new(&venv_py)
+                    .args(["-m", "pip", "install", "--disable-pip-version-check", "-q", "-r"])
+                    .arg(&req_file)
+                    .env("PYTHONPATH", &shim_dir)
+                    .stdout(open_log_stdio(&log_path))
+                    .stderr(open_log_stdio(&log_path))
+                    .status();
+            }
+
+            if !venv_has_required_packages(&venv_py) {
+                // Prefer stable Python 3.13/3.12/3.11 with binary wheels before generic python3
+                // (Homebrew's python3 can be bleeding-edge 3.15 without wheels).
+                let candidates: &[&str] = if cfg!(target_os = "windows") {
+                    &["py", "python", "python3"]
+                } else {
+                    &[
+                        "/opt/homebrew/bin/python3.13",
+                        "/opt/homebrew/bin/python3.12",
+                        "/opt/homebrew/bin/python3.11",
+                        "/opt/homebrew/bin/python3.10",
+                        "/usr/local/bin/python3.13",
+                        "/usr/local/bin/python3.12",
+                        "/usr/local/bin/python3.11",
+                        "python3.13",
+                        "python3.12",
+                        "python3.11",
+                        "/opt/homebrew/bin/python3",
+                        "/usr/local/bin/python3",
+                        "python3",
+                        "/usr/bin/python3",
+                    ]
+                };
+
+                for py in candidates {
+                    let _ = std::fs::remove_dir_all(&venv_dir);
+                    let std_ok = std::process::Command::new(py)
+                        .arg("-m")
+                        .arg("venv")
+                        .arg(&venv_dir)
+                        .stdout(open_log_stdio(&log_path))
+                        .stderr(open_log_stdio(&log_path))
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+
+                    if std_ok && venv_py.is_file() && req_file.is_file() {
+                        let _ = std::process::Command::new(&venv_py)
+                            .args(["-m", "pip", "install", "--disable-pip-version-check", "-q", "-r"])
+                            .arg(&req_file)
+                            .env("PYTHONPATH", &shim_dir)
+                            .stdout(open_log_stdio(&log_path))
+                            .stderr(open_log_stdio(&log_path))
+                            .status();
+                        if venv_has_required_packages(&venv_py) {
+                            break;
+                        }
+                    }
+
+                    // Fallback: create venv --without-pip (avoids ensurepip crashing under macOS 26
+                    // when Homebrew Python has a libexpat mismatch) and install directly into
+                    // the venv's site-packages via host python's `pip install --target`.
+                    let _ = std::fs::remove_dir_all(&venv_dir);
+                    let nopip_ok = std::process::Command::new(py)
+                        .args(["-m", "venv", "--without-pip"])
+                        .arg(&venv_dir)
+                        .stdout(open_log_stdio(&log_path))
+                        .stderr(open_log_stdio(&log_path))
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+
+                    if nopip_ok && venv_py.is_file() && req_file.is_file() {
+                        let site_out = std::process::Command::new(&venv_py)
+                            .args(["-c", "import sysconfig; print(sysconfig.get_path('purelib'))"])
+                            .output();
+                        if let Ok(out) = site_out {
+                            let site_dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                            if !site_dir.is_empty() {
+                                let _ = std::process::Command::new(py)
+                                    .args(["-m", "pip", "install", "--target", &site_dir, "--disable-pip-version-check", "-q", "-r"])
+                                    .arg(&req_file)
+                                    .env("PYTHONPATH", &shim_dir)
+                                    .stdout(open_log_stdio(&log_path))
+                                    .stderr(open_log_stdio(&log_path))
+                                    .status();
+                                if venv_has_required_packages(&venv_py) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        if venv_py.is_file() {
+        if venv_has_required_packages(&venv_py) {
             let _ = std::process::Command::new(&venv_py)
                 .args([
                     "-m",
@@ -178,8 +418,9 @@ fn maybe_spawn_statistics_server() {
                     "8000",
                 ])
                 .current_dir(&stats_dir)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .env("RUNTIME_DATA_DIR", &runtime_data_dir)
+                .stdout(open_log_stdio(&log_path))
+                .stderr(open_log_stdio(&log_path))
                 .spawn();
         }
     });

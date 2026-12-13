@@ -366,25 +366,32 @@ export const useLiveStore = create<LiveStoreState>((set, get) => {
 
       // 2. Otherwise pull active Builder layout JSON from Rust backend (:3001/api/layout)
       if (!syncedLayout) {
-        const apiBase = (
-          import.meta.env?.VITE_LIVE_API_BASE_URL || 'http://localhost:3001'
-        ).replace(/\/+$/, '');
-        try {
-          const res = await fetch(`${apiBase}/api/layout`, { cache: 'no-store' });
-          if (res.ok) {
-            const layout = (await res.json()) as FestivalLayout;
-            const isBareStarterStub =
-              layout &&
-              layout.width <= 140 &&
-              Array.isArray(layout.stages) &&
-              layout.stages.length <= 1 &&
-              (!Array.isArray(layout.zones) || layout.zones.length === 0);
-            if (layout && Array.isArray(layout.stages) && !isBareStarterStub) {
-              syncedLayout = layout;
+        const rustCandidates: string[] = [];
+        if (typeof window !== 'undefined' && window.location?.origin?.startsWith('http')) {
+          rustCandidates.push(window.location.origin.replace(/\/+$/, ''));
+        }
+        if (!rustCandidates.includes('http://localhost:3001')) {
+          rustCandidates.push('http://localhost:3001');
+        }
+        for (const apiBase of rustCandidates) {
+          try {
+            const res = await fetch(`${apiBase}/api/layout`, { cache: 'no-store' });
+            if (res.ok) {
+              const layout = (await res.json()) as FestivalLayout;
+              const isBareStarterStub =
+                layout &&
+                layout.width <= 140 &&
+                Array.isArray(layout.stages) &&
+                layout.stages.length <= 1 &&
+                (!Array.isArray(layout.zones) || layout.zones.length === 0);
+              if (layout && Array.isArray(layout.stages) && !isBareStarterStub) {
+                syncedLayout = layout;
+                break;
+              }
             }
+          } catch {
+            // Try next candidate; if offline keep default BEACH_PLEASE_VENUE
           }
-        } catch {
-          // Rust backend offline -> keep default BEACH_PLEASE_VENUE
         }
       }
 
