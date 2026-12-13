@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Compass, Cross, HeartPulse, Save, Shield, Siren, Sparkles, Trash2 } from 'lucide-react';
 import { simClient } from '../services/simClient';
 import { defaultAttractionCapacity } from '../utils/attractions';
@@ -6,12 +6,16 @@ import { useFestivalStore } from '../store/useFestivalStore';
 import type { FestivalLayout, Vec2 } from '../types/festival';
 import {
   canMergeFenceNodes,
+  findNearestValidGatePosition,
+  findNearestValidPointPosition,
+  findNearestValidStagePosition,
   fitGateAtPoint,
   fitStageAtCenter,
   gateOverlapsObjects,
   layoutGroupValid,
   pointOverlapsOtherObjects,
   stageFitsInLand,
+  stageInsideLandOnly,
   stageShapePolygon,
 } from '../utils/geometry';
 import {
@@ -518,15 +522,16 @@ function clampStagePositionToLand(
   rot: number,
   layout: FestivalLayout,
   snap: boolean,
-  ignoreIds?: Set<string>,
+  customPoints?: Vec2[],
 ): Vec2 {
-  if (stageFitsInLand(targetX, targetY, w, h, rot, layout, ignoreIds)) {
+  if (stageInsideLandOnly(targetX, targetY, w, h, rot, layout, customPoints)) {
     return { x: targetX, y: targetY };
   }
 
-  // Binary search from a valid origin toward a target point to find the furthest valid position
+  // Binary search from a valid origin toward a target point to find the furthest in-land position
+  // (object-vs-object collisions are intentionally deferred until mouse release)
   const searchMax = (fromX: number, fromY: number, toX: number, toY: number): Vec2 => {
-    if (!stageFitsInLand(fromX, fromY, w, h, rot, layout, ignoreIds)) {
+    if (!stageInsideLandOnly(fromX, fromY, w, h, rot, layout, customPoints)) {
       return { x: fromX, y: fromY };
     }
     let lo = 0;
@@ -537,7 +542,7 @@ function clampStagePositionToLand(
       const mid = (lo + hi) * 0.5;
       const mx = fromX + (toX - fromX) * mid;
       const my = fromY + (toY - fromY) * mid;
-      if (stageFitsInLand(mx, my, w, h, rot, layout, ignoreIds)) {
+      if (stageInsideLandOnly(mx, my, w, h, rot, layout, customPoints)) {
         lo = mid;
         bestX = mx;
         bestY = my;
@@ -548,7 +553,7 @@ function clampStagePositionToLand(
     if (snap) {
       const rx = Math.round(bestX);
       const ry = Math.round(bestY);
-      if (stageFitsInLand(rx, ry, w, h, rot, layout, ignoreIds)) {
+      if (stageInsideLandOnly(rx, ry, w, h, rot, layout, customPoints)) {
         return { x: rx, y: ry };
       }
     }
@@ -1025,7 +1030,7 @@ function applyOrtho(prev: Vec2, pt: Vec2): Vec2 {
   return { x: prev.x, y: pt.y };
 }
 
-export function BlueprintCanvas() {
+export const BlueprintCanvas = memo(function BlueprintCanvas() {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -1039,7 +1044,14 @@ export function BlueprintCanvas() {
     oy: 0,
   });
 
-  const draggingEntityRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const draggingEntityRef = useRef<{
+    id: string;
+    dx: number;
+    dy: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null>(null);
   const selectedNodesRef = useRef<
     { kind: 'fence' | 'land' | 'stage'; entityId: string; vertexIdx: number }[]
   >([]);
@@ -1157,18 +1169,16 @@ export function BlueprintCanvas() {
     fixedFenceLenRef.current = val.trim() !== '' && Number.isFinite(n) && n >= 1 ? n : null;
   };
 
-  const {
-    mode,
-    activeTool,
-    showHeatmap,
-    editingRouteGuardId,
-    setEditingRouteGuardId,
-    snapToGrid,
-    setSnapToGrid,
-    orthoMode,
-    setOrthoMode,
-    fitViewNonce,
-  } = useFestivalStore();
+  const mode = useFestivalStore((s) => s.mode);
+  const activeTool = useFestivalStore((s) => s.activeTool);
+  const showHeatmap = useFestivalStore((s) => s.showHeatmap);
+  const editingRouteGuardId = useFestivalStore((s) => s.editingRouteGuardId);
+  const setEditingRouteGuardId = useFestivalStore((s) => s.setEditingRouteGuardId);
+  const snapToGrid = useFestivalStore((s) => s.snapToGrid);
+  const setSnapToGrid = useFestivalStore((s) => s.setSnapToGrid);
+  const orthoMode = useFestivalStore((s) => s.orthoMode);
+  const setOrthoMode = useFestivalStore((s) => s.setOrthoMode);
+  const fitViewNonce = useFestivalStore((s) => s.fitViewNonce);
 
   const commitActiveDraft = (switchToSelect = false, closeLoop = false) => {
     const store = useFestivalStore.getState();
@@ -3630,30 +3640,90 @@ export function BlueprintCanvas() {
         }
       }
 
-      // Crowd Agents (Simulate Mode)
+      // Crowd Agents (Simulate Mode — color-batched & viewport-culled for 60 FPS with 10k+ agents)
       if (mode === 'simulate' && simLayers.crowd && frame && frame.agentCount > 0) {
         const dotR = Math.max(2.0, scale * 0.28);
-        for (let i = 0; i < frame.agentCount; i++) {
-          const ax = offsetX + frame.positions[i * 2] * scale;
-          const ay = offsetY - frame.positions[i * 2 + 1] * scale;
-          const rawState = frame.states[i];
+        const dotSize = dotR * 2;
+        const positions = frame.positions;
+        const states = frame.states;
+        const personalities = frame.personalities;
+        const count = frame.agentCount;
+        const byPersonality = colorMode === 'personality';
+
+        // 10 fixed color buckets -> 10 single batched ctx.fill() calls instead of N fillStyle switches
+        const palette = [
+          '#ef4444', // 0: panic / incident
+          '#2dd4bf', // 1: personality calm
+          '#cbd5e1', // 2: personality neutral
+          '#e879f9', // 3: personality energetic
+          '#34d399', // 4: ad spot
+          '#fb923c', // 5: calming / at risk
+          '#fb7185', // 6: evacuating
+          '#fde047', // 7: VIP queuing
+          '#a78bfa', // 8: GA queuing
+          '#facc15', // 9: VIP normal
+          '#38bdf8', // 10: GA normal
+        ];
+        const buckets: number[][] = Array.from({ length: palette.length }, () => []);
+
+        // Smoothly interpolate between consecutive 30Hz WebSocket frames for 60/120Hz ProMotion displays
+        const prev = simClient.prevFrame;
+        const canInterp =
+          prev !== null &&
+          prev.agentCount === count &&
+          simClient.frameTimestamp > 0 &&
+          Math.abs(frame.simTimeSec - prev.simTimeSec) > 1e-4;
+        const interpAlpha = canInterp
+          ? Math.min(1, Math.max(0, (performance.now() - simClient.frameTimestamp) / Math.max(16, simClient.frameIntervalMs)))
+          : 1;
+        const prevPos = canInterp ? prev.positions : null;
+
+        for (let i = 0; i < count; i++) {
+          let wx = positions[i * 2];
+          let wy = positions[i * 2 + 1];
+          if (prevPos && interpAlpha < 0.999) {
+            const px = prevPos[i * 2];
+            const py = prevPos[i * 2 + 1];
+            const dx = wx - px;
+            const dy = wy - py;
+            if (dx * dx + dy * dy < 16.0) {
+              wx = px + dx * interpAlpha;
+              wy = py + dy * interpAlpha;
+            }
+          }
+          const ax = offsetX + wx * scale;
+          const ay = offsetY - wy * scale;
+          // Frustum cull offscreen agents
+          if (ax < -dotR || ax > w + dotR || ay < -dotR || ay > h + dotR) continue;
+
+          const rawState = states[i];
           const isVip = (rawState & 0x80) !== 0;
           const st = rawState & 0x7f;
-          const pers = frame.personalities[i];
 
-          if (st === 3) ctx.fillStyle = '#ef4444';
-          else if (colorMode === 'personality') {
-            if (pers < 85) ctx.fillStyle = '#2dd4bf';
-            else if (pers < 170) ctx.fillStyle = '#cbd5e1';
-            else ctx.fillStyle = '#e879f9';
-          } else {
-            if (st === 1) ctx.fillStyle = '#34d399'; // Ad spot
-            else if (st === 2 || st === 6) ctx.fillStyle = '#fb923c'; // Calming Down / At Risk
-            else if (st === 4) ctx.fillStyle = '#fb7185'; // Evacuating
-            else if (st === 5) ctx.fillStyle = isVip ? '#fde047' : '#a78bfa'; // Queuing
-            else ctx.fillStyle = isVip ? '#facc15' : '#38bdf8'; // VIP Gold vs GA Blue
+          let bucket = 10;
+          if (st === 3) bucket = 0;
+          else if (byPersonality) {
+            const pers = personalities[i];
+            bucket = pers < 85 ? 1 : pers < 170 ? 2 : 3;
+          } else if (st === 1) bucket = 4;
+          else if (st === 2 || st === 6) bucket = 5;
+          else if (st === 4) bucket = 6;
+          else if (st === 5) bucket = isVip ? 7 : 8;
+          else bucket = isVip ? 9 : 10;
+
+          const b = buckets[bucket];
+          b.push(ax - dotR, ay - dotR);
+        }
+
+        for (let bIdx = 0; bIdx < buckets.length; bIdx++) {
+          const coords = buckets[bIdx];
+          if (coords.length === 0) continue;
+          ctx.fillStyle = palette[bIdx];
+          ctx.beginPath();
+          for (let j = 0; j < coords.length; j += 2) {
+            ctx.rect(coords[j], coords[j + 1], dotSize, dotSize);
           }
-          ctx.fillRect(ax - dotR, ay - dotR, dotR * 2, dotR * 2);
+          ctx.fill();
         }
       }
 
@@ -5325,10 +5395,10 @@ export function BlueprintCanvas() {
           const gd = store.layout.guards.find((g) => g.id === hit);
           const ad = store.layout.ad_spots.find((a) => a.id === hit);
           const gt = store.layout.gates.find((g) => g.id === hit);
-          if (st) draggingEntityRef.current = { id: hit, dx: rawPt.x - st.x, dy: rawPt.y - st.y };
-          else if (gd) draggingEntityRef.current = { id: hit, dx: rawPt.x - gd.x, dy: rawPt.y - gd.y };
-          else if (ad) draggingEntityRef.current = { id: hit, dx: rawPt.x - ad.x, dy: rawPt.y - ad.y };
-          else if (gt) draggingEntityRef.current = { id: hit, dx: rawPt.x - gt.x, dy: rawPt.y - gt.y };
+          if (st) draggingEntityRef.current = { id: hit, dx: rawPt.x - st.x, dy: rawPt.y - st.y, origX: st.x, origY: st.y, moved: false };
+          else if (gd) draggingEntityRef.current = { id: hit, dx: rawPt.x - gd.x, dy: rawPt.y - gd.y, origX: gd.x, origY: gd.y, moved: false };
+          else if (ad) draggingEntityRef.current = { id: hit, dx: rawPt.x - ad.x, dy: rawPt.y - ad.y, origX: ad.x, origY: ad.y, moved: false };
+          else if (gt) draggingEntityRef.current = { id: hit, dx: rawPt.x - gt.x, dy: rawPt.y - gt.y, origX: gt.x, origY: gt.y, moved: false };
         }
         break;
       }
@@ -5956,7 +6026,7 @@ export function BlueprintCanvas() {
             s.rotation ?? 0,
             store.layout,
             store.snapToGrid,
-            axisDrag.ids,
+            s.custom_points,
           );
           s.x = axisDrag.axis === 'x' ? clamped.x : s.x;
           s.y = axisDrag.axis === 'y' ? clamped.y : s.y;
@@ -6020,7 +6090,7 @@ export function BlueprintCanvas() {
             s.rotation ?? 0,
             store.layout,
             store.snapToGrid,
-            gDrag.ids,
+            s.custom_points,
           );
           s.x = clamped.x;
           s.y = clamped.y;
@@ -6570,24 +6640,24 @@ export function BlueprintCanvas() {
           stageMatch.rotation ?? 0,
           store.layout,
           store.snapToGrid,
-          new Set([stageMatch.id]),
+          stageMatch.custom_points,
         );
+        if (clamped.x !== stageMatch.x || clamped.y !== stageMatch.y) {
+          drag.moved = true;
+        }
         store.updateStage(drag.id, { x: clamped.x, y: clamped.y });
       } else if (store.layout.guards.some((g) => g.id === drag.id)) {
         const p = clampPointToLand({ x: nx, y: ny }, store.layout);
-        if (!pointOverlapsOtherObjects(p, store.layout, drag.id)) {
-          store.updateGuard(drag.id, { x: p.x, y: p.y });
-        }
+        drag.moved = true;
+        store.updateGuard(drag.id, { x: p.x, y: p.y });
       } else if (store.layout.ad_spots.some((a) => a.id === drag.id)) {
         const p = clampPointToLand({ x: nx, y: ny }, store.layout);
-        if (!pointOverlapsOtherObjects(p, store.layout, drag.id)) {
-          store.updateAdSpot(drag.id, { x: p.x, y: p.y });
-        }
+        drag.moved = true;
+        store.updateAdSpot(drag.id, { x: p.x, y: p.y });
       } else if (store.layout.gates.some((g) => g.id === drag.id)) {
         const p = clampPointToLand({ x: nx, y: ny }, store.layout);
-        if (!pointOverlapsOtherObjects(p, store.layout, drag.id)) {
-          store.updateGate(drag.id, { x: p.x, y: p.y });
-        }
+        drag.moved = true;
+        store.updateGate(drag.id, { x: p.x, y: p.y });
       }
     }
   };
@@ -6994,6 +7064,142 @@ export function BlueprintCanvas() {
 
         const baseIds = additive ? curIds.filter((id) => !pickedFenceIds.has(id)) : [];
         setSelectedIds([...baseIds, ...hits]);
+      }
+    }
+
+    // Resolve deferred object-vs-object collisions on drop so objects can clip
+    // freely while moving and pop out of the way when released.
+    const endedDrag = draggingEntityRef.current;
+    if (endedDrag && endedDrag.moved) {
+      const store = useFestivalStore.getState();
+      const { layout, snapToGrid } = store;
+      const fallback = { x: endedDrag.origX, y: endedDrag.origY };
+      const st = layout.stages.find((s) => s.id === endedDrag.id);
+      if (st) {
+        const resolved = findNearestValidStagePosition(
+          st.x,
+          st.y,
+          st.width,
+          st.height,
+          st.rotation ?? 0,
+          layout,
+          snapToGrid,
+          new Set([st.id]),
+          st.custom_points,
+          fallback,
+        );
+        if (resolved.x !== st.x || resolved.y !== st.y) {
+          store.updateStage(st.id, { x: resolved.x, y: resolved.y });
+        }
+      } else {
+        const gd = layout.guards.find((g) => g.id === endedDrag.id);
+        if (gd) {
+          const resolved = findNearestValidPointPosition(
+            { x: gd.x, y: gd.y },
+            layout,
+            snapToGrid,
+            gd.id,
+            fallback,
+          );
+          if (resolved.x !== gd.x || resolved.y !== gd.y) {
+            store.updateGuard(gd.id, { x: resolved.x, y: resolved.y });
+          }
+        } else {
+          const ad = layout.ad_spots.find((a) => a.id === endedDrag.id);
+          if (ad) {
+            const resolved = findNearestValidPointPosition(
+              { x: ad.x, y: ad.y },
+              layout,
+              snapToGrid,
+              ad.id,
+              fallback,
+            );
+            if (resolved.x !== ad.x || resolved.y !== ad.y) {
+              store.updateAdSpot(ad.id, { x: resolved.x, y: resolved.y });
+            }
+          } else {
+            const gt = layout.gates.find((g) => g.id === endedDrag.id);
+            if (gt) {
+              const resolved = findNearestValidGatePosition(
+                gt,
+                layout,
+                snapToGrid,
+                gt.id,
+                fallback,
+              );
+              if (resolved.x !== gt.x || resolved.y !== gt.y) {
+                store.updateGate(gt.id, { x: resolved.x, y: resolved.y });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const endedGroup = draggingGroupRef.current ?? draggingAxisRef.current;
+    if (endedGroup) {
+      const store = useFestivalStore.getState();
+      if (!layoutGroupValid(store.layout, endedGroup.ids)) {
+        const resolved: FestivalLayout = JSON.parse(JSON.stringify(store.layout));
+        const { snapToGrid } = store;
+        for (const s of resolved.stages) {
+          if (!endedGroup.ids.has(s.id)) continue;
+          const orig = endedGroup.origLayout.stages.find((x) => x.id === s.id);
+          const pos = findNearestValidStagePosition(
+            s.x,
+            s.y,
+            s.width,
+            s.height,
+            s.rotation ?? 0,
+            resolved,
+            snapToGrid,
+            new Set([s.id]),
+            s.custom_points,
+            orig ? { x: orig.x, y: orig.y } : undefined,
+          );
+          s.x = pos.x;
+          s.y = pos.y;
+        }
+        for (const g of resolved.guards) {
+          if (!endedGroup.ids.has(g.id)) continue;
+          const orig = endedGroup.origLayout.guards.find((x) => x.id === g.id);
+          const pos = findNearestValidPointPosition(
+            { x: g.x, y: g.y },
+            resolved,
+            snapToGrid,
+            g.id,
+            orig ? { x: orig.x, y: orig.y } : undefined,
+          );
+          g.x = pos.x;
+          g.y = pos.y;
+        }
+        for (const a of resolved.ad_spots) {
+          if (!endedGroup.ids.has(a.id)) continue;
+          const orig = endedGroup.origLayout.ad_spots.find((x) => x.id === a.id);
+          const pos = findNearestValidPointPosition(
+            { x: a.x, y: a.y },
+            resolved,
+            snapToGrid,
+            a.id,
+            orig ? { x: orig.x, y: orig.y } : undefined,
+          );
+          a.x = pos.x;
+          a.y = pos.y;
+        }
+        for (const gt of resolved.gates) {
+          if (!endedGroup.ids.has(gt.id)) continue;
+          const orig = endedGroup.origLayout.gates.find((x) => x.id === gt.id);
+          const pos = findNearestValidGatePosition(
+            gt,
+            resolved,
+            snapToGrid,
+            gt.id,
+            orig ? { x: orig.x, y: orig.y } : undefined,
+          );
+          gt.x = pos.x;
+          gt.y = pos.y;
+        }
+        store.applyLayoutSnapshot(resolved);
       }
     }
 
@@ -7540,7 +7746,7 @@ export function BlueprintCanvas() {
       </div>
     </div>
   );
-}
+});
 
 
 function CustomAttractionBuilder() {

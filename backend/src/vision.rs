@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::model::{FestivalLayout, LandParcel, Vec2};
 
-pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PhotoImportRequest {
@@ -19,7 +19,7 @@ pub struct PhotoImportRequest {
     pub mime_type: Option<String>,
     /// Optional Gemini API key. Falls back to `GEMINI_API_KEY` environment variable.
     pub api_key: Option<String>,
-    /// Optional Gemini model name (defaults to `gemini-2.5-flash`)
+    /// Optional Gemini model name (defaults to `gemini-3.5-flash-lite`)
     pub model: Option<String>,
     /// Optional target site width in meters (default 180)
     pub width_m: Option<f32>,
@@ -140,7 +140,7 @@ fn build_prompt(width_m: f32, height_m: f32, notes: Option<&str>) -> String {
         .unwrap_or_default();
 
     format!(
-        r#"You are an expert festival architect and CAD blueprint digitizer for TIDEWATCH / HACKSTAGE.
+        r##"You are an expert festival architect and CAD blueprint digitizer for TIDEWATCH / HACKSTAGE.
 Convert the provided festival map, schematic, or hand-drawn sketch photo into a clean, simulation-ready FestivalLayout JSON object.
 
 COORDINATE SYSTEM (CRITICAL — READ CAREFULLY):
@@ -164,6 +164,15 @@ Return ONLY valid JSON matching this exact top-level structure:
     "site_boundary": [{{"x": 0, "y": 0}}, ...],
     "lands": [
       {{"id": "land-1", "name": "Main Grounds", "points": [{{"x": 0, "y": 0}}, ...]}}
+    ],
+    "zones": [
+      {{
+        "id": "zone-1",
+        "name": "Main Stage Lawn",
+        "color": "#22c55e",
+        "opacity": 0.2,
+        "points": [{{"x": 10, "y": 10}}, {{"x": 60, "y": 10}}, {{"x": 60, "y": 65}}, {{"x": 10, "y": 65}}]
+      }}
     ],
     "stages": [
       {{
@@ -250,20 +259,23 @@ Return ONLY valid JSON matching this exact top-level structure:
   }}
 }}
 
-MAPPING RULES:
-1. Trace the outer perimeter / site shape into `site_boundary` (counter-clockwise polygon) and mirror it in `lands[0]`. If the photo has no irregular boundary, use a clean rectangle `(0,0) -> ({width_m},0) -> ({width_m},{height_m}) -> (0,{height_m})`.
-2. Map all stages, arenas, tents, clubs, or VIP decks to `stages` with accurate relative positions, sizes, and names from any visible labels.
-3. Map food courts, bars, beer gardens -> `ad_spots` with `kind: "food"`.
+MAPPING RULES (FOLLOW STRICTLY FOR HIGH SPATIAL FIDELITY):
+1. IGNORE SIDEBAR LEGENDS / BORDERS FOR COORDINATES: If the image has a sidebar legend (e.g. "STAGES / AMENITIES" on the right or bottom), map `[0, {width_m}] x [0, {height_m}]` strictly to the MAP REGION ONLY — never include the legend area in the coordinate space!
+2. CROSS-REFERENCE EVERY LEGEND ITEM: Read every lettered/numbered legend entry (e.g. A, B, C, D, E, F, Q, R, S, VIP, Medical, Lidl, etc.), locate its exact marker on the map, and place it at its true relative `(x, y)` proportion of the map region. Do NOT skip any stage or music spot listed in the legend!
+3. NO OVERLAPPING STAGES & TRUE ORIENTATION: Ensure stages do not overlap each other. Match each stage's actual width/height aspect ratio and rotation (e.g. diagonal stages along a perimeter should have non-zero `rotation` in radians).
+4. COLORED ZONES (`zones`): Create 3–8 polygon `zones` for major distinct areas visible on the map (e.g. Main Lawn, VIP Deck/Zone, Food & Drinks, Chill/Beach, Sponsor Zones, Comedy/Arena) using matching hex colors (`#22c55e`, `#a855f7`, `#f59e0b`, `#38bdf8`, `#ec4899`) and `opacity: 0.18`.
+5. REALISTIC WALKWAY NETWORK (`roads`): Trace the actual visible paths, plazas, and connecting boulevards as 4–8 multi-point `roads` (`width: 5..10`) connecting entrances, stages, central plazas, and exits. NEVER output just a generic `+` cross!
+6. Trace the outer perimeter / site shape into `site_boundary` (counter-clockwise polygon) and mirror it in `lands[0]`.
+7. Map food courts, bars, beer gardens -> `ad_spots` with `kind: "food"`.
    Map Ferris wheels, amusement rides -> `ad_spots` with `kind: "ferris"`.
    Map gaming, arcade, sports -> `ad_spots` with `kind: "arcade"`.
    Map chill zones, beaches, lounges, playgrounds, shade -> `ad_spots` with `kind: "chill"`.
-   Map sponsors, merch, info booths, museums -> `ad_spots` with `kind: "ad"`.
-4. Map walkways, boulevards, promenades, paths -> `roads`.
-5. Map fences, barriers, walls, VIP perimeters -> `fences` (use `vip: true` for VIP barriers, `kind: "queue"` or `"vip_queue"` for narrow entry checkpoints). Keep corridors wide enough (>= 6m) for crowds to walk through.
-6. Map parking lots / car parks -> `gates` with `kind: "parking"` (width 14..26, `spawn_rate` 15..45). Map entrances / drop-offs -> `gates` with `kind: "spawn"` (with `spawn_rate` 20..50). Map exits / emergency exits -> `gates` with `kind: "exit"`. Always include at least one `spawn`/`parking` gate and one `exit` gate inside the site boundary!
-7. Map first-aid / medical tents -> `guards` with `role: "medic_static"` (plus optionally one `"medic_alarm"`). Map security / checkpoints -> `guards` with `role: "security"`.
-8. Keep every coordinate strictly inside `[0, {width_m}] x [0, {height_m}]` and ensure unique string `id`s on all items.
-{notes_section}"#
+   Map sponsors (e.g. Lidl, brand zones), merch, music spots, info booths -> `ad_spots` with `kind: "ad"`.
+8. Map fences, barriers, walls, VIP perimeters -> `fences` (use `vip: true` for VIP barriers, `kind: "queue"` or `"vip_queue"` for fast-lane / entry checkpoints). Keep corridors wide enough (>= 6m) for crowds to walk through.
+9. Map parking lots -> `gates` with `kind: "parking"` (width 14..26, `spawn_rate` 15..45). Map entrances / fast lanes -> `gates` with `kind: "spawn"` (with `spawn_rate` 25..55). Map exits / emergency exits -> `gates` with `kind: "exit"`. Always include at least one `spawn` gate and one `exit` gate inside the site boundary!
+10. Map first-aid / medical tents (`+` icons) -> `guards` with `role: "medic_static"` (plus optionally one `"medic_alarm"`). Map security / checkpoints -> `guards` with `role: "security"`.
+11. Keep every coordinate strictly inside `[0, {width_m}] x [0, {height_m}]` and ensure unique string `id`s on all items.
+{notes_section}"##
     )
 }
 

@@ -55,7 +55,7 @@ export function PhotoImportModal({ open, onClose, onImported }: PhotoImportModal
     }
   });
   const [showKey, setShowKey] = useState(false);
-  const [model, setModel] = useState('gemini-2.5-flash');
+  const [model, setModel] = useState('gemini-3.5-flash-lite');
   const [widthM, setWidthM] = useState(180);
   const [heightM, setHeightM] = useState(120);
   const [schemeName, setSchemeName] = useState('');
@@ -398,9 +398,9 @@ export function PhotoImportModal({ open, onClose, onImported }: PhotoImportModal
                     onChange={(e) => setModel(e.target.value)}
                     className="mt-1 w-full bg-[#1a1a1c] border border-[#3e3e42] rounded-sm px-2 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400"
                   >
-                    <option value="gemini-2.5-flash">gemini-2.5-flash (Fast)</option>
-                    <option value="gemini-2.5-pro">gemini-2.5-pro (Detailed)</option>
-                    <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast, Recommended)</option>
+                    <option value="gemini-3.5-flash">gemini-3.5-flash (Detailed)</option>
+                    <option value="gemini-2.5-pro">gemini-2.5-pro</option>
                   </select>
                 </label>
                 <label className="sm:col-span-2 block">

@@ -196,7 +196,7 @@ pub fn tool_definitions() -> Value {
                     "image_path": { "type": "string", "description": "Local path to an image file on disk (alternative to image_base64)." },
                     "mime_type": { "type": "string", "description": "Image MIME type, e.g. image/png or image/jpeg (auto-detected if omitted)." },
                     "api_key": { "type": "string", "description": "Optional Gemini API key override (falls back to GEMINI_API_KEY env var)." },
-                    "model": { "type": "string", "description": "Gemini model name (default: gemini-2.5-flash)." },
+                    "model": { "type": "string", "description": "Gemini model name (default: gemini-3.5-flash-lite)." },
                     "width_m": { "type": "number", "description": "Target site width in meters (default: 180)." },
                     "height_m": { "type": "number", "description": "Target site height in meters (default: 120)." },
                     "notes": { "type": "string", "description": "Optional hints about the layout (e.g. stage names, entrance locations)." },

@@ -46,4 +46,4 @@ echo "[tidewatch] Live Ops: http://localhost:3001/live/"
 echo "[tidewatch] Stats AI: http://localhost:8000/api/health"
 
 cd "$ROOT_DIR/backend"
-cargo run -- --open
+cargo run --release -- --open

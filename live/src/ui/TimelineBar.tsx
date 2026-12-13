@@ -113,16 +113,6 @@ export function TimelineBar() {
             <span className="flex items-center gap-1 text-amber-400">
               <i className="w-2 h-0.5 bg-amber-400 inline-block" /> Peak ppl/m²
             </span>
-            {bottleneckIdx >= 0 && (
-              <button
-                type="button"
-                onClick={() => void seekToIndex(bottleneckIdx)}
-                className="text-red-400 hover:text-red-300 underline decoration-dotted"
-                title="Jump to 21:35 Headliner Bottleneck"
-              >
-                21:35 C2 Surge
-              </button>
-            )}
           </div>
           <div className="flex items-center gap-2">
             {isHistoricalLive && (
@@ -206,30 +196,6 @@ export function TimelineBar() {
             onChange={(e) => void seekToIndex(Number(e.target.value))}
             className="relative z-10 w-full opacity-0 hover:opacity-40 cursor-pointer h-full"
           />
-        </div>
-      </div>
-
-      {/* Mode Badge (Historical Playback vs Live Stream) */}
-      <div className="shrink-0 text-right font-mono text-[10px] min-w-[96px]">
-        <div
-          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm border ${
-            dataMode === 'live' && liveFollowLatest
-              ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-              : dataMode === 'live'
-                ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
-                : 'bg-[#161618] border-[#34343a] text-[#9e9ea4]'
-          }`}
-        >
-          {dataMode === 'live' && liveFollowLatest
-            ? 'LIVE STREAM'
-            : dataMode === 'live'
-              ? 'HISTORICAL'
-              : dataMode === 'replay'
-                ? 'REPLAY NPY'
-                : 'MOCK SIM'}
-        </div>
-        <div className="text-[#7a7a7e] mt-0.5">
-          Tick {currentTick?.tick ?? 0} / {Math.max(0, count - 1)}
         </div>
       </div>
     </footer>

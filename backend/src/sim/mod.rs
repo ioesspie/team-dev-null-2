@@ -761,7 +761,7 @@ mod medic_stuck_tests {
 #[cfg(test)]
 mod realism_tests {
     use super::*;
-    use crate::model::{AdSpot, AdSpotKind, FestivalLayout, Gate, GateKind, Vec2};
+    use crate::model::{AdSpot, AdSpotKind, FestivalLayout, Gate, GateKind};
 
     fn spot(id: &str, kind: AdSpotKind, x: f32, y: f32, cap: u32, dwell: f32) -> AdSpot {
         AdSpot {
@@ -1157,6 +1157,181 @@ mod realism_tests {
             p
         );
     }
+
+    #[test]
+    fn smart_multi_queue_load_balancing_splits_crowd_across_parallel_chutes() {
+        use crate::model::{Fence, FenceKind, Vec2};
+
+        let mut l = FestivalLayout::bottleneck_demo();
+        // Full vertical barrier at x = 56 with two parallel Queue chutes:
+        // - `q-main` at y = 38..42 (directly inline with spawn at (34, 40) -> stage at (104, 40))
+        // - `q-alt`  at y = 50..56 (13m south, uncrowded overflow chute)
+        l.fences = vec![
+            Fence {
+                id: "wall-top".into(),
+                points: vec![Vec2::new(56.0, 0.0), Vec2::new(56.0, 38.0)],
+                vip: false,
+                kind: FenceKind::Fence,
+            },
+            Fence {
+                id: "q-main".into(),
+                points: vec![Vec2::new(56.0, 38.0), Vec2::new(56.0, 42.0)],
+                vip: false,
+                kind: FenceKind::Queue,
+            },
+            Fence {
+                id: "wall-mid".into(),
+                points: vec![Vec2::new(56.0, 42.0), Vec2::new(56.0, 50.0)],
+                vip: false,
+                kind: FenceKind::Fence,
+            },
+            Fence {
+                id: "q-alt".into(),
+                points: vec![Vec2::new(56.0, 50.0), Vec2::new(56.0, 56.0)],
+                vip: false,
+                kind: FenceKind::Queue,
+            },
+            Fence {
+                id: "wall-bot".into(),
+                points: vec![Vec2::new(56.0, 56.0), Vec2::new(56.0, 80.0)],
+                vip: false,
+                kind: FenceKind::Fence,
+            },
+        ];
+        l.gates = vec![Gate {
+            id: "sp-west".into(),
+            name: "West Arrival".into(),
+            kind: GateKind::Spawn,
+            x: 34.0,
+            y: 40.0,
+            width: 8.0,
+            rotation: 0.0,
+            spawn_rate: 55.0,
+        }];
+        l.ad_spots.clear();
+        l.config.target_crowd_size = 180;
+
+        let mut e = SimEngine::with_seed(l, 77);
+        e.sim_time_sec = 2380.0; // 10 PM peak surge
+        for _ in 0..750 {
+            e.step(1.0 / 30.0);
+        }
+        let tel = e.telemetry();
+        let main_cnt = tel
+            .entrance_counts
+            .iter()
+            .find(|c| c.id == "q-main")
+            .map(|c| c.count)
+            .unwrap_or(0);
+        let alt_cnt = tel
+            .entrance_counts
+            .iter()
+            .find(|c| c.id == "q-alt")
+            .map(|c| c.count)
+            .unwrap_or(0);
+        assert!(
+            main_cnt > 15 && alt_cnt >= 8,
+            "expected smart multi-queue load balancing to divert overflow into q-alt (q-main={main_cnt}, q-alt={alt_cnt})"
+        );
+    }
+
+    #[test]
+    fn explorers_only_pick_reachable_connected_components() {
+        use crate::model::{Fence, FenceKind, Vec2};
+        use crate::sim::engine::AgentGoal;
+
+        let mut l = FestivalLayout::bottleneck_demo();
+        // Sealed 28x28m box on the west side completely disconnected from spawn at (75, 40)
+        l.fences = vec![Fence {
+            id: "sealed-enclosure".into(),
+            points: vec![
+                Vec2::new(10.0, 10.0),
+                Vec2::new(38.0, 10.0),
+                Vec2::new(38.0, 38.0),
+                Vec2::new(10.0, 38.0),
+                Vec2::new(10.0, 10.0),
+            ],
+            vip: false,
+            kind: FenceKind::Fence,
+        }];
+        l.gates = vec![Gate {
+            id: "sp-east".into(),
+            name: "Main Plaza Spawn".into(),
+            kind: GateKind::Spawn,
+            x: 75.0,
+            y: 40.0,
+            width: 8.0,
+            rotation: 0.0,
+            spawn_rate: 60.0,
+        }];
+        l.config.exploration_mode = true;
+        l.config.target_crowd_size = 160;
+
+        let mut e = SimEngine::with_seed(l, 314);
+        e.sim_time_sec = 2380.0;
+        for _ in 0..360 {
+            e.step(1.0 / 30.0);
+            for a in &e.agents {
+                if let AgentGoal::Explore(pt) = a.goal {
+                    let inside_sealed = pt.x > 10.8 && pt.x < 37.2 && pt.y > 10.8 && pt.y < 37.2;
+                    assert!(
+                        !inside_sealed,
+                        "explorer at {:?} picked unreachable target {:?} inside sealed enclosure",
+                        a.pos,
+                        pt
+                    );
+                }
+            }
+        }
+        assert!(e.agents.len() >= 80, "expected explorers to spawn");
+    }
+
+    #[test]
+    fn cached_live_snapshot_matches_reference_zone_counts() {
+        use crate::live_api::{capture_snapshot_cached, CachedVenue, LiveHistory};
+        use crate::sim::grid::point_in_polygon;
+
+        let mut l = FestivalLayout::bottleneck_demo();
+        l.ad_spots[0].active = true;
+        l.config.target_crowd_size = 450;
+        let mut e = SimEngine::with_seed(l, 91);
+        e.sim_time_sec = 2380.0;
+        let mut hist = LiveHistory::new();
+        for _ in 0..360 {
+            e.step(1.0 / 30.0);
+            hist.maybe_record(&e, 1);
+        }
+
+        let cv = CachedVenue::build(&e, 1);
+        let snap = capture_snapshot_cached(&e, &cv, None);
+        let g = &e.nav_grid;
+        let max_gx = (g.cols.saturating_sub(1)) as f32;
+        let max_gy = (g.rows.saturating_sub(1)) as f32;
+
+        for (zi, zd) in cv.venue.zones.iter().enumerate() {
+            let poly: Vec< crate::model::Vec2 > = zd
+                .polygon
+                .iter()
+                .map(|p| crate::model::Vec2::new(p[0], p[1]))
+                .collect();
+            let mut ref_count = 0usize;
+            for a in &e.agents {
+                if a.exited {
+                    continue;
+                }
+                let gx = ((a.pos.x - g.origin_x) / g.cell_size).clamp(0.0, max_gx);
+                let gy = ((a.pos.y - g.origin_y) / g.cell_size).clamp(0.0, max_gy);
+                if point_in_polygon(gx, gy, &poly) {
+                    ref_count += 1;
+                }
+            }
+            assert_eq!(
+                snap.zones[zi].count, ref_count,
+                "zone {} cached count {} != reference count {}",
+                zd.id, snap.zones[zi].count, ref_count
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1169,9 +1344,281 @@ mod perf_probe {
         l.config.target_crowd_size = 2500;
         l.ad_spots[0].active = true;
         let mut e = SimEngine::with_seed(l, 1);
+        e.sim_time_sec = 2380.0;
         for _ in 0..1800 { e.step(1.0 / 30.0); }
         let t = std::time::Instant::now();
         for _ in 0..300 { e.step(1.0 / 30.0); }
-        eprintln!("agents {} ms/step {:.3}", e.agents.len(), t.elapsed().as_secs_f64() * 1000.0 / 300.0);
+        eprintln!("bottleneck_demo (120x80m): agents={} ms/step={:.3}", e.agents.len(), t.elapsed().as_secs_f64() * 1000.0 / 300.0);
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_large_festival_and_exploration_ms() {
+        use crate::live_api::LiveHistory;
+        use crate::model::{
+            AdSpot, AdSpotKind, Fence, FenceKind, FestivalLayout, Gate, GateKind, Guard, GuardMode,
+            GuardRole, LandParcel, Road, Stage, StageKind, StageShape, Vec2,
+        };
+
+        let w = 360.0f32;
+        let h = 240.0f32;
+        let mut l = FestivalLayout::bottleneck_demo();
+        l.width = w;
+        l.height = h;
+        let boundary = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(w, 0.0),
+            Vec2::new(w, h),
+            Vec2::new(0.0, h),
+        ];
+        l.site_boundary = boundary.clone();
+        l.lands = vec![LandParcel {
+            id: "mega-land".into(),
+            name: "Nibiru Mega Grounds".into(),
+            points: boundary,
+        }];
+        l.stages = vec![
+            Stage {
+                id: "s-main".into(),
+                name: "Main Arena".into(),
+                kind: StageKind::Main,
+                x: 295.0,
+                y: 95.0,
+                width: 34.0,
+                height: 50.0,
+                rotation: 0.0,
+                corner_radius: 4.0,
+                corner_radii: vec![],
+                custom_points: vec![],
+                shape: StageShape::Rounded,
+                capacity: 2500,
+                popularity: 1.0,
+                active: true,
+            },
+            Stage {
+                id: "s-sec".into(),
+                name: "Orbit Tent".into(),
+                kind: StageKind::Tent,
+                x: 185.0,
+                y: 22.0,
+                width: 26.0,
+                height: 26.0,
+                rotation: 0.0,
+                corner_radius: 0.0,
+                corner_radii: vec![],
+                custom_points: vec![],
+                shape: StageShape::Octagon,
+                capacity: 1200,
+                popularity: 0.8,
+                active: true,
+            },
+            Stage {
+                id: "s-south".into(),
+                name: "Lagoon Arch".into(),
+                kind: StageKind::Second,
+                x: 190.0,
+                y: 188.0,
+                width: 28.0,
+                height: 28.0,
+                rotation: 0.0,
+                corner_radius: 0.0,
+                corner_radii: vec![],
+                custom_points: vec![],
+                shape: StageShape::Arc,
+                capacity: 1200,
+                popularity: 0.75,
+                active: true,
+            },
+        ];
+        l.roads = vec![
+            Road {
+                id: "r-spine".into(),
+                name: "Central Promenade".into(),
+                points: vec![Vec2::new(20.0, 120.0), Vec2::new(275.0, 120.0)],
+                width: 10.0,
+                edge_widths: vec![],
+            },
+            Road {
+                id: "r-cross".into(),
+                name: "North-South Crosswalk".into(),
+                points: vec![Vec2::new(170.0, 20.0), Vec2::new(170.0, 220.0)],
+                width: 8.0,
+                edge_widths: vec![],
+            },
+        ];
+        l.fences = vec![
+            Fence {
+                id: "f-1".into(),
+                points: vec![Vec2::new(110.0, 10.0), Vec2::new(110.0, 102.0)],
+                vip: false,
+                kind: FenceKind::Fence,
+            },
+            Fence {
+                id: "q-1".into(),
+                points: vec![Vec2::new(110.0, 102.0), Vec2::new(110.0, 114.0)],
+                vip: false,
+                kind: FenceKind::Queue,
+            },
+            Fence {
+                id: "f-2".into(),
+                points: vec![Vec2::new(110.0, 114.0), Vec2::new(110.0, 128.0)],
+                vip: false,
+                kind: FenceKind::Fence,
+            },
+            Fence {
+                id: "q-2".into(),
+                points: vec![Vec2::new(110.0, 128.0), Vec2::new(110.0, 140.0)],
+                vip: false,
+                kind: FenceKind::Queue,
+            },
+            Fence {
+                id: "f-3".into(),
+                points: vec![Vec2::new(110.0, 140.0), Vec2::new(110.0, 230.0)],
+                vip: false,
+                kind: FenceKind::Fence,
+            },
+        ];
+        l.ad_spots = (0..6)
+            .map(|k| AdSpot {
+                id: format!("ad-{k}"),
+                name: if k % 2 == 0 {
+                    format!("Food Court {k}")
+                } else {
+                    format!("Chill Lounge {k}")
+                },
+                kind: if k % 2 == 0 { AdSpotKind::Food } else { AdSpotKind::Chill },
+                x: 80.0 + (k as f32) * 35.0,
+                y: if k % 2 == 0 { 75.0 } else { 165.0 },
+                radius: 20.0,
+                rotation: 0.0,
+                pull_strength: 0.65,
+                dwell_seconds: 12.0,
+                active: true,
+                capacity: 40,
+                custom_type: String::new(),
+                color: String::new(),
+                fun: 0.03,
+            })
+            .collect();
+        l.guards = vec![
+            Guard {
+                id: "g-1".into(),
+                name: "Steward 1".into(),
+                role: GuardRole::Security,
+                x: 118.0,
+                y: 120.0,
+                radius: 16.0,
+                mode: GuardMode::Throttle,
+                redirect_angle: 0.0,
+                mobile: true,
+                queue_capacity: 12,
+                patrol_route: vec![],
+            },
+            Guard {
+                id: "m-post".into(),
+                name: "First Aid".into(),
+                role: GuardRole::MedicStatic,
+                x: 150.0,
+                y: 120.0,
+                radius: 12.0,
+                mode: GuardMode::Throttle,
+                redirect_angle: 0.0,
+                mobile: false,
+                queue_capacity: 6,
+                patrol_route: vec![],
+            },
+            Guard {
+                id: "m-patrol".into(),
+                name: "Medic Patrol".into(),
+                role: GuardRole::MedicPatrol,
+                x: 240.0,
+                y: 120.0,
+                radius: 24.0,
+                mode: GuardMode::Throttle,
+                redirect_angle: 0.0,
+                mobile: true,
+                queue_capacity: 6,
+                patrol_route: vec![],
+            },
+        ];
+        l.gates = vec![
+            Gate {
+                id: "sp-1".into(),
+                name: "West Gate A".into(),
+                kind: GateKind::Spawn,
+                x: 18.0,
+                y: 80.0,
+                width: 14.0,
+                rotation: 0.0,
+                spawn_rate: 85.0,
+            },
+            Gate {
+                id: "sp-2".into(),
+                name: "West Gate B".into(),
+                kind: GateKind::Spawn,
+                x: 18.0,
+                y: 160.0,
+                width: 14.0,
+                rotation: 0.0,
+                spawn_rate: 85.0,
+            },
+            Gate {
+                id: "ex-1".into(),
+                name: "South Exit".into(),
+                kind: GateKind::Exit,
+                x: 240.0,
+                y: 232.0,
+                width: 14.0,
+                rotation: 0.0,
+                spawn_rate: 0.0,
+            },
+        ];
+        l.config.target_crowd_size = 3200;
+
+        let t_build = std::time::Instant::now();
+        let mut e = SimEngine::with_seed(l, 42);
+        let build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
+
+        e.sim_time_sec = 2380.0;
+        for _ in 0..1200 {
+            e.step(1.0 / 30.0);
+        }
+
+        let t_normal = std::time::Instant::now();
+        for _ in 0..300 {
+            e.step(1.0 / 30.0);
+        }
+        let normal_ms = t_normal.elapsed().as_secs_f64() * 1000.0 / 300.0;
+
+        e.set_exploration_mode(true);
+        for _ in 0..60 {
+            e.step(1.0 / 30.0);
+        }
+        let t_explore = std::time::Instant::now();
+        for _ in 0..300 {
+            e.step(1.0 / 30.0);
+        }
+        let explore_ms = t_explore.elapsed().as_secs_f64() * 1000.0 / 300.0;
+
+        let mut hist = LiveHistory::new();
+        hist.maybe_record(&e, 1); // prime cache
+        let t_snap = std::time::Instant::now();
+        for k in 0..50 {
+            e.sim_time_sec += 1.05;
+            hist.maybe_record(&e, 1);
+            let _ = k;
+        }
+        let snap_ms = t_snap.elapsed().as_secs_f64() * 1000.0 / 50.0;
+
+        eprintln!(
+            "mega_festival (360x240m, {}x{} grid, agents={}): rebuild_nav={:.2}ms | normal_step={:.3}ms | explore_step={:.3}ms | live_snapshot={:.3}ms",
+            e.nav_grid.cols,
+            e.nav_grid.rows,
+            e.agents.len(),
+            build_ms,
+            normal_ms,
+            explore_ms,
+            snap_ms
+        );
     }
 }

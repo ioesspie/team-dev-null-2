@@ -67,47 +67,91 @@ export function densityToRgba(pplM2: number): [number, number, number, number] {
 }
 
 /**
- * Business & Ads spatial valuation color theme (matching website Business & Ads):
- * - Premium (>= 78% of max): Coral Orange (#F97316)
- * - High Value (50%..77%):   Warm Amber (#F59E0B)
- * - Mid-Tier (28%..49%):     Cyan (#06B6D4)
- * - Value / Entry (< 28%):   Emerald (#10B981)
+ * Business & Ads spatial valuation color theme driven by heatmap density:
+ * - Premium (>= 72% of max): Coral Orange (#F97316)
+ * - High Value (45%..71%):   Warm Amber (#F59E0B)
+ * - Mid-Tier (20%..44%):     Cyan (#06B6D4)
+ * - Entry / Low (< 20%):     Emerald (#10B981)
  */
 export function adIndexToFill(
   priceIndex: number,
   maxIndex: number,
 ): { fill: string; stroke: string; badgeText: string; tierLabel: string } {
-  const ratio = Math.min(1, Math.max(0, priceIndex / Math.max(1, maxIndex)));
-  if (ratio >= 0.78) {
+  const ratio =
+    maxIndex > 1e-4 ? Math.min(1, Math.max(0, priceIndex / maxIndex)) : 0;
+  if (ratio >= 0.72) {
     return {
-      fill: 'rgba(249, 115, 22, 0.36)',
+      fill: 'rgba(249, 115, 22, 0.38)',
       stroke: '#F97316',
       badgeText: '#FDBA74',
       tierLabel: 'PREMIUM',
     };
   }
-  if (ratio >= 0.5) {
+  if (ratio >= 0.45) {
     return {
-      fill: 'rgba(245, 158, 11, 0.26)',
+      fill: 'rgba(245, 158, 11, 0.30)',
       stroke: '#F59E0B',
       badgeText: '#FCD34D',
-      tierLabel: 'HIGH VALUE',
+      tierLabel: 'HIGH',
     };
   }
-  if (ratio >= 0.28) {
+  if (ratio >= 0.2) {
     return {
-      fill: 'rgba(6, 182, 212, 0.22)',
+      fill: 'rgba(6, 182, 212, 0.24)',
       stroke: '#06B6D4',
       badgeText: '#67E8F9',
-      tierLabel: 'MID-TIER',
+      tierLabel: 'MID',
     };
   }
   return {
-    fill: 'rgba(16, 185, 129, 0.16)',
+    fill: 'rgba(16, 185, 129, 0.18)',
     stroke: '#10B981',
     badgeText: '#6EE7B7',
-    tierLabel: 'ENTRY',
+    tierLabel: 'LOW',
   };
+}
+
+/**
+ * Sample heatmap crowd density (ppl/m²) around a world point (in meters) within a radius.
+ * Returns a blended score of peak + mean density so hotspots around an ad spot stand out clearly.
+ */
+export function sampleSpotHeatmapDensity(
+  grid: Float32Array | null | undefined,
+  coverageMask: Uint8Array,
+  xMeters: number,
+  yMeters: number,
+  radiusMeters: number,
+): number {
+  if (!grid || grid.length === 0) return 0;
+  const cx = xMeters / 2.0;
+  const cy = yMeters / 2.0;
+  const rCells = Math.max(3, Math.ceil(Math.max(radiusMeters, 8) / 2.0));
+  const x0 = Math.max(0, Math.floor(cx - rCells));
+  const x1 = Math.min(GRID_W - 1, Math.ceil(cx + rCells));
+  const y0 = Math.max(0, Math.floor(cy - rCells));
+  const y1 = Math.min(GRID_H - 1, Math.ceil(cy + rCells));
+  const rSq = rCells * rCells;
+
+  let sum = 0;
+  let peak = 0;
+  let count = 0;
+  for (let y = y0; y <= y1; y++) {
+    const dy = y - cy;
+    const rowOff = y * GRID_W;
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - cx;
+      if (dx * dx + dy * dy > rSq) continue;
+      const idx = rowOff + x;
+      if (coverageMask[idx] === 0) continue;
+      const d = grid[idx] / CELL_AREA_M2;
+      sum += d;
+      if (d > peak) peak = d;
+      count++;
+    }
+  }
+  if (count === 0) return 0;
+  const mean = sum / count;
+  return mean * 0.55 + peak * 0.45;
 }
 
 /**

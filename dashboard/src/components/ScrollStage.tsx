@@ -158,7 +158,7 @@ export function ParallaxBackdrop() {
   );
 }
 
-export type StageAccent = 'emerald' | 'orange' | 'cyan' | 'violet';
+export type StageAccent = 'emerald' | 'orange' | 'cyan' | 'violet' | 'rose';
 
 interface ScrollStageProps {
   children: React.ReactNode;
@@ -171,6 +171,7 @@ const ACCENT_GLOW: Record<StageAccent, string> = {
   orange: 'rgba(249, 115, 22, 0.24)',
   cyan: 'rgba(6, 182, 212, 0.26)',
   violet: 'rgba(139, 92, 246, 0.26)',
+  rose: 'rgba(244, 63, 94, 0.24)',
 };
 
 const ACCENT_RING: Record<StageAccent, string> = {
@@ -178,6 +179,7 @@ const ACCENT_RING: Record<StageAccent, string> = {
   orange: 'from-orange-400/35 via-white/[0.08] to-amber-400/20',
   cyan: 'from-cyan-400/35 via-white/[0.08] to-sky-400/20',
   violet: 'from-violet-400/35 via-white/[0.08] to-cyan-400/20',
+  rose: 'from-rose-400/35 via-white/[0.08] to-amber-400/20',
 };
 
 /**

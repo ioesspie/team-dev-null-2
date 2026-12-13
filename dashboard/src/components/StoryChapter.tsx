@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppView } from '../types/contracts';
 
-export type ChapterKind = 'design' | 'vision' | 'protect' | 'insights';
+export type ChapterKind = 'why' | 'design' | 'vision' | 'protect' | 'insights';
 
 const CHAPTER_ACCENT: Record<
   ChapterKind,
@@ -13,6 +13,13 @@ const CHAPTER_ACCENT: Record<
     num: string;
   }
 > = {
+  why: {
+    badge: 'text-rose-300 border-rose-500/30 bg-rose-500/10',
+    line: 'from-rose-400/0 via-rose-400/70 to-rose-400/0',
+    glow: 'rgba(244, 63, 94, 0.25)',
+    dot: 'bg-rose-400',
+    num: 'text-rose-400/[0.07]',
+  },
   design: {
     badge: 'text-cyan-400 border-cyan-500/30 bg-cyan-500/10',
     line: 'from-cyan-400/0 via-cyan-400/70 to-cyan-400/0',
@@ -48,6 +55,53 @@ const CHAPTER_ACCENT: Record<
  * Triggered cleanly via parent `data-revealed="true"`.
  */
 function ChapterMotionVisual({ kind }: { kind: ChapterKind }) {
+  if (kind === 'why') {
+    // Act 00: Pressure wave turning from critical surge into calm controlled flow
+    return (
+      <svg
+        viewBox="0 0 320 130"
+        className="w-full max-w-[320px] h-[116px] shrink-0 overflow-visible"
+        aria-hidden="true"
+      >
+        <defs>
+          <radialGradient id="whySurge" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#F43F5E" stopOpacity="0.65" />
+            <stop offset="60%" stopColor="#F43F5E" stopOpacity="0.18" />
+            <stop offset="100%" stopColor="#F43F5E" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <line x1="20" y1="65" x2="300" y2="65" stroke="rgba(255,255,255,0.08)" strokeWidth="1" strokeDasharray="4 4" />
+        <circle cx="96" cy="65" r="40" fill="url(#whySurge)" className="animate-critical-pulse" />
+        <circle cx="96" cy="65" r="18" fill="none" stroke="#FB7185" strokeWidth="1.2" className="tw-radar-ring" />
+        <path
+          d="M 28 65 L 62 65 L 74 36 L 88 94 L 102 26 L 116 86 L 128 65 L 292 65"
+          fill="none"
+          stroke="#FB7185"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="tw-draw-line"
+          style={{ ['--path-len' as string]: 420 }}
+        />
+        <path
+          d="M 164 65 Q 204 42, 240 65 T 296 65"
+          fill="none"
+          stroke="#34D399"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          className="tw-draw-line"
+          style={{ ['--path-len' as string]: 200, ['--draw-delay' as string]: '0.35s' }}
+        />
+        <text x="96" y="114" textAnchor="middle" fill="#FDA4AF" fontSize="7.5" fontFamily="JetBrains Mono">
+          UNMONITORED SURGE
+        </text>
+        <text x="234" y="114" textAnchor="middle" fill="#6EE7B7" fontSize="7.5" fontFamily="JetBrains Mono">
+          EARLY INTERVENTION
+        </text>
+      </svg>
+    );
+  }
+
   if (kind === 'design') {
     // Act 01: Self-drawing CAD blueprint with stage arc, fences & flowing cyan crowd dots
     return (
@@ -468,7 +522,8 @@ export function StoryChapterHeader({
 }
 
 const RAIL_STEPS: { id: AppView; num: string; label: string; dot: string }[] = [
-  { id: 'home', num: '00', label: 'Start', dot: 'bg-white' },
+  { id: 'home', num: '—', label: 'Start', dot: 'bg-white' },
+  { id: 'why-us', num: '00', label: 'Why Us', dot: 'bg-rose-400' },
   { id: 'simulator', num: '01', label: 'Design', dot: 'bg-cyan-400' },
   { id: 'model-proof', num: '02', label: 'Vision', dot: 'bg-violet-400' },
   { id: 'live-ops', num: '03', label: 'Live Ops', dot: 'bg-emerald-400' },

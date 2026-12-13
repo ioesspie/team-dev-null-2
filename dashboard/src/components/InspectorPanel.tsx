@@ -6,7 +6,6 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   ChevronRight,
-  Crosshair,
   MapPin,
   PanelRightClose,
   PanelRightOpen,
@@ -45,7 +44,7 @@ interface InspectorPanelProps {
   selectedAlternativeId: string | null;
   onSelectAlternative: (altId: string | null) => void;
   onClearIncident: () => void;
-  onActivateMedicTool: () => void;
+  onActivateMedicTool?: () => void;
 }
 
 export function InspectorPanel({
@@ -63,7 +62,6 @@ export function InspectorPanel({
   selectedAlternativeId,
   onSelectAlternative,
   onClearIncident,
-  onActivateMedicTool,
 }: InspectorPanelProps) {
   if (collapsed) {
     return (
@@ -159,7 +157,7 @@ export function InspectorPanel({
                 Emergency Route
               </h2>
             </div>
-            {activeRoute || routeError ? (
+            {(activeRoute || routeError) && (
               <button
                 type="button"
                 onClick={onClearIncident}
@@ -167,15 +165,6 @@ export function InspectorPanel({
               >
                 <X className="w-3 h-3" />
                 Clear
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onActivateMedicTool}
-                className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-[10px] font-mono text-red-200 transition-colors cursor-pointer"
-              >
-                <Crosshair className="w-3 h-3" />
-                Drop (I)
               </button>
             )}
           </div>

@@ -2,12 +2,10 @@ import {
   Camera,
   Crosshair,
   Flame,
-  FolderSync,
   Grid,
   Layers,
   MousePointer2,
   Navigation,
-  RotateCcw,
   Route,
 } from 'lucide-react';
 import { useLiveStore } from '../state/useLiveStore';
@@ -25,18 +23,15 @@ const LAYER_TOGGLES: LayerToggleDef[] = [
   { key: 'zones', label: 'Zone Polygons', short: 'ZONES', icon: Layers },
   { key: 'corridors', label: 'Emergency Corridors (C1–C3)', short: 'CORR', icon: Route },
   { key: 'flowArrows', label: 'Directional Flow Arrows', short: 'FLOW', icon: Navigation },
-  { key: 'densityGrid', label: 'Density Grid (2m × 2m)', short: 'GRID', icon: Grid },
+  { key: 'densityGrid', label: 'Density Grid', short: 'GRID', icon: Grid },
   { key: 'cameraCoverage', label: 'Camera Coverage Mask', short: 'CAMS', icon: Camera },
 ];
 
 export function LiveToolRail() {
   const activeTool = useLiveStore((s) => s.activeTool);
   const layers = useLiveStore((s) => s.layers);
-  const venue = useLiveStore((s) => s.venue);
   const setActiveTool = useLiveStore((s) => s.setActiveTool);
   const toggleLayer = useLiveStore((s) => s.toggleLayer);
-  const loadSimulatorSessionLayout = useLiveStore((s) => s.loadSimulatorSessionLayout);
-  const resetCanonicalVenue = useLiveStore((s) => s.resetCanonicalVenue);
 
   return (
     <aside className="relative z-20 w-14 shrink-0 border-r border-[#2e2e32] bg-[#1f1f22] py-2.5 px-1.5 flex flex-col items-center justify-between select-none overflow-y-auto">
@@ -103,29 +98,6 @@ export function LiveToolRail() {
             </button>
           );
         })}
-      </div>
-
-      {/* Bottom: CAD Layout Sync */}
-      <div className="flex flex-col items-center gap-1.5 pt-2 border-t border-[#2e2e34] w-full">
-        <button
-          type="button"
-          onClick={loadSimulatorSessionLayout}
-          title="Import active CAD Simulator layout from shared localStorage session"
-          className="w-10 h-9 rounded-md bg-[#161618] border border-[#2e2e34] text-[#9c9ca4] hover:text-white hover:bg-[#28282d] flex flex-col items-center justify-center gap-0.5"
-        >
-          <FolderSync className="w-3.5 h-3.5" />
-          <span className="text-[6.5px] font-mono">CAD</span>
-        </button>
-        {venue.id !== 'beach-please-costinesti-2027' && (
-          <button
-            type="button"
-            onClick={resetCanonicalVenue}
-            title="Restore canonical Beach, Please! Costinești venue"
-            className="w-10 h-8 rounded-md bg-[#161618] border border-[#2e2e34] text-amber-300 hover:bg-[#28282d] flex flex-col items-center justify-center"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-        )}
       </div>
     </aside>
   );

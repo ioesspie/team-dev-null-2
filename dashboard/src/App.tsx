@@ -12,16 +12,18 @@ import { SideStoryRail, StoryChapterHeader } from './components/StoryChapter';
 import { TopBar } from './components/TopBar';
 import { useTidewatchData } from './hooks/useTidewatchData';
 import type { AppView } from './types/contracts';
-import { BusinessAdsView } from './views/BusinessAdsView';
 import { EmbeddedLiveView } from './views/EmbeddedLiveView';
 import { HomeView } from './views/HomeView';
+import { HostInsightsView } from './views/HostInsightsView';
 import { LiveOpsView } from './views/LiveOpsView';
 import { ModelProofView } from './views/ModelProofView';
 import { SimulatorView } from './views/SimulatorView';
+import { WhyUsView } from './views/WhyUsView';
 
-// Narrative story flow: Prologue -> 01 Design -> 02 Vision -> 03 Live Ops -> 04 Insights
+// Narrative story flow: Prologue -> 00 Why Us -> 01 Design -> 02 Vision -> 03 Live Ops -> 04 Host Insights
 const SECTION_IDS: AppView[] = [
   'home',
+  'why-us',
   'simulator',
   'model-proof',
   'live-ops',
@@ -190,6 +192,23 @@ function DashboardStoryApp() {
           <HomeView onNavigate={handleNavigate} />
         </section>
 
+        {/* ACT 00: WHY US (Preventing Real-World Festival Crowd Tragedies) */}
+        <section id="why-us" className="scroll-mt-[52px]">
+          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pb-20">
+            <StoryChapterHeader
+              step="00"
+              eyebrow="Why Us"
+              title="Crowd tragedies are preventable."
+              subtitle="Untested barriers + blind live ops = fatal crushes. Tidewatch fixes both."
+              kind="why"
+            />
+
+            <ScrollStage accent="rose">
+              <WhyUsView onNavigate={handleNavigate} />
+            </ScrollStage>
+          </div>
+        </section>
+
         {/* ACT 01: DESIGN & SIMULATE (CAD Blueprint + Rust Physics) */}
         <section id="simulator" className="scroll-mt-[52px]">
           <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pb-20">
@@ -324,28 +343,19 @@ function DashboardStoryApp() {
           </div>
         </section>
 
-        {/* ACT 04: UNLOCK INSIGHTS (Business & Dynamic Ad Valuation) */}
+        {/* ACT 04: HOST INSIGHTS (How Festival Organizers Use Tidewatch) */}
         <section id="business-ads" className="scroll-mt-[52px]">
           <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pb-20">
             <StoryChapterHeader
               step="04"
-              eyebrow="Monetize & Optimize"
-              title="Turn verified crowd flow into transparent ad value."
-              subtitle="Quantify real person-minutes across every stage, bar, and promenade — giving festival organizers and sponsors data-backed pricing for every time window."
+              eyebrow="For Festival Hosts"
+              title="Safer crowds. Smarter festivals."
+              subtitle="Before gates open, during the show, and for next year's layout."
               kind="insights"
             />
 
             <ScrollStage accent="orange">
-              <div className="h-[78vh] min-h-[600px] max-h-[840px] flex flex-col overflow-hidden">
-                <BusinessAdsView
-                  venue={data.venue}
-                  dataMode={data.dataMode}
-                  sparkline={data.sparkline}
-                  liveSyncTick={data.liveSyncTick}
-                  sampleOverride={data.sampleOverride}
-                  liveSimSource={data.liveSimSource}
-                />
-              </div>
+              <HostInsightsView onNavigate={handleNavigate} />
             </ScrollStage>
           </div>
         </section>

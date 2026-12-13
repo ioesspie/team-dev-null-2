@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { TidewatchLogo } from '@sim/components/TidewatchLogo';
+import type { FestivalLayout } from '@sim/types/festival';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -7,7 +8,7 @@ import {
   Flame,
   PanelRightClose,
   PanelRightOpen,
-  RefreshCw,
+  Upload,
   Users,
   Zap,
 } from 'lucide-react';
@@ -22,15 +23,40 @@ export function LiveTopBar() {
   const currentTick = useLiveStore((s) => s.currentTick);
   const alerts = useLiveStore((s) => s.alerts);
   const inspectorOpen = useLiveStore((s) => s.inspectorOpen);
-  const inspectorTab = useLiveStore((s) => s.inspectorTab);
   const selectedZoneId = useLiveStore((s) => s.selectedZoneId);
   const lastCameraView = useLiveStore((s) => s.lastCameraView);
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const setDataMode = useLiveStore((s) => s.setDataMode);
-  const retryLiveConnection = useLiveStore((s) => s.retryLiveConnection);
+  const importLayoutJson = useLiveStore((s) => s.importLayoutJson);
   const setInspectorOpen = useLiveStore((s) => s.setInspectorOpen);
-  const setInspectorTab = useLiveStore((s) => s.setInspectorTab);
   const runC2ToC3Demo = useLiveStore((s) => s.runC2ToC3Demo);
+  const addToast = useLiveStore((s) => s.addToast);
+
+  const handleImportJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const raw = JSON.parse(String(reader.result)) as
+          | FestivalLayout
+          | { name?: string; projectName?: string; layout?: FestivalLayout };
+        const layout =
+          raw && typeof raw === 'object' && 'layout' in raw && raw.layout
+            ? raw.layout
+            : (raw as FestivalLayout);
+        const name =
+          (raw && typeof raw === 'object' && ('projectName' in raw ? raw.projectName : 'name' in raw ? raw.name : undefined)) ||
+          file.name.replace(/\.json$/i, '');
+        void importLayoutJson(layout, name);
+      } catch {
+        addToast('error', 'Invalid JSON file', 'Could not parse the selected festival layout.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   const [ageSec, setAgeSec] = useState(0);
 
@@ -83,7 +109,7 @@ export function LiveTopBar() {
 
   return (
     <header className="h-11 shrink-0 border-b border-white/[0.08] bg-[#121216] px-3 flex items-center justify-between gap-2 select-none">
-      {/* Left: Brand + Back to Simulator (hidden when embedded in Dashboard) + Mode Badge */}
+      {/* Left: Brand + Back to Simulator (hidden when embedded in Dashboard) */}
       <div className="flex items-center gap-2 min-w-0">
         {!isEmbedded && (
           <>
@@ -104,64 +130,6 @@ export function LiveTopBar() {
             </a>
           </>
         )}
-
-        {/* Subtle but unmistakable LIVE / MOCK / REPLAY indicator */}
-        <div
-          className={`flex items-center gap-1.5 px-2 py-0.5 rounded-sm border text-[10px] font-mono font-semibold ${
-            dataMode === 'live'
-              ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-              : dataMode === 'replay'
-                ? 'bg-sky-500/15 border-sky-500/45 text-sky-300'
-                : 'bg-amber-500/12 border-amber-500/40 text-amber-300'
-          }`}
-          title={
-            dataMode === 'live'
-              ? 'Connected to Live Operational Feed'
-              : dataMode === 'replay'
-                ? 'Historical NPY Dataset Replay'
-                : 'Simulated Mock Density Data (Not Real-World Live)'
-          }
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              dataMode === 'live'
-                ? 'bg-emerald-400 animate-pulse'
-                : dataMode === 'replay'
-                  ? 'bg-sky-400'
-                  : 'bg-amber-400'
-            }`}
-          />
-          <span>{dataMode === 'live' ? 'LIVE OPS' : dataMode === 'replay' ? 'REPLAY' : 'MOCK DATA'}</span>
-        </div>
-
-        {/* Workspace View Switcher: Live Ops | Business & Ads | ML Proof */}
-        <div className="hidden md:flex rounded-md bg-[#161618] p-0.5 border border-[#34343a]">
-          {(
-            [
-              { id: 'ops', label: 'Live Ops' },
-              { id: 'ads', label: 'Business & Ads' },
-              { id: 'proof', label: 'ML Proof' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setInspectorOpen(true);
-                setInspectorTab(item.id);
-              }}
-              className={`px-2 py-0.5 rounded text-[10px] font-medium transition ${
-                inspectorTab === item.id
-                  ? item.id === 'ads'
-                    ? 'bg-orange-500/25 text-orange-200 border border-orange-500/50'
-                    : 'bg-[#34343c] text-white'
-                  : 'text-[#8e8e94] hover:text-white'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
       </div>
 
       {/* Center: Operational KPIs */}
@@ -191,14 +159,9 @@ export function LiveTopBar() {
           <span className="text-[10px] text-[#7a7a7e] hidden xl:inline">p/m²</span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setInspectorOpen(true);
-            setInspectorTab('ops');
-          }}
+        <div
           title="Active crowd safety alerts"
-          className={`flex items-center gap-1.5 px-2 py-0.5 rounded-sm border font-mono text-xs transition ${
+          className={`flex items-center gap-1.5 px-2 py-0.5 rounded-sm border font-mono text-xs ${
             criticalCount > 0
               ? 'bg-red-950/60 border-red-500/60 text-red-300'
               : alerts.length > 0
@@ -209,7 +172,7 @@ export function LiveTopBar() {
           <AlertTriangle className="w-3.5 h-3.5" />
           <span className="font-semibold">{alerts.length}</span>
           <span className="text-[10px] hidden xl:inline">alerts</span>
-        </button>
+        </div>
 
         <div
           className="flex items-center gap-1.5 px-2 py-0.5 rounded-sm bg-[#161618] border border-[#2e2e34]"
@@ -222,8 +185,25 @@ export function LiveTopBar() {
         </div>
       </div>
 
-      {/* Right: Demo Trigger + Data Mode Switch + Source Health + Inspector Toggle */}
+      {/* Right: Import JSON + Demo Trigger + Source Health + Inspector Toggle */}
       <div className="flex items-center gap-1.5">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={handleImportJsonFile}
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          title="Import festival layout JSON file"
+          className="px-2 py-1 rounded-sm bg-[#161618] border border-[#34343a] text-[#d4d4d8] hover:text-white hover:border-[#52525c] text-[10px] font-mono font-semibold flex items-center gap-1 transition cursor-pointer"
+        >
+          <Upload className="w-3 h-3 text-cyan-400" />
+          <span className="hidden sm:inline">Import JSON</span>
+        </button>
+
         <button
           type="button"
           onClick={() => void runC2ToC3Demo()}
@@ -260,16 +240,6 @@ export function LiveTopBar() {
           <span className={`w-1.5 h-1.5 rounded-full ${statusConfig.dot}`} />
           <span className={statusConfig.text}>{statusConfig.label}</span>
           <span className="text-[#7a7a7e] hidden lg:inline">{ageSec}s</span>
-          {sourceStatus !== 'connected' && (
-            <button
-              type="button"
-              onClick={() => void retryLiveConnection()}
-              title="Retry connection"
-              className="ml-0.5 text-[#cccccc] hover:text-white"
-            >
-              <RefreshCw className="w-3 h-3" />
-            </button>
-          )}
         </div>
 
         <button

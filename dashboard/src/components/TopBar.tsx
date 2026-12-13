@@ -18,6 +18,7 @@ interface TopBarProps {
 }
 
 const STORY_NAV: { id: AppView; num: string; label: string; isDownload?: boolean }[] = [
+  { id: 'why-us', num: '00', label: 'Why Us' },
   { id: 'simulator', num: '01', label: 'Design' },
   { id: 'model-proof', num: '02', label: 'Vision' },
   { id: 'live-ops', num: '03', label: 'Live Ops' },
@@ -25,22 +26,13 @@ const STORY_NAV: { id: AppView; num: string; label: string; isDownload?: boolean
   { id: 'download', num: '05', label: 'Download', isDownload: true },
 ];
 
-const MODE_META: Record<DataMode, { label: string; dot: string; next: DataMode }> = {
-  mock: { label: 'MOCK', dot: 'bg-cyan-400', next: 'replay' },
-  replay: { label: 'REPLAY', dot: 'bg-amber-400', next: 'live' },
-  live: { label: 'LIVE', dot: 'bg-emerald-400', next: 'mock' },
-};
-
 export function TopBar({
   activeView,
   onSelectView,
-  dataMode,
-  onChangeDataMode,
   currentTimeS,
   gatesOpenMin = 20 * 60,
   peakPpm2,
   alertCount,
-  isLiveConnected = true,
 }: TopBarProps) {
   const navRef = useRef<HTMLDivElement>(null);
   const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -79,7 +71,6 @@ export function TopBar({
 
   const peakLevel = classifyDensity(peakPpm2);
   const peakColor = RISK_COLORS[peakLevel].text;
-  const modeInfo = MODE_META[dataMode];
   const isDownloadActive = activeView === 'download';
 
   return (
@@ -157,7 +148,7 @@ export function TopBar({
         })}
       </nav>
 
-      {/* Right: Unified Live Telemetry Chip + Data Mode Switcher */}
+      {/* Right: Unified Live Telemetry Chip */}
       <div className="justify-self-end flex items-center gap-2 shrink-0">
         <button
           type="button"
@@ -174,22 +165,6 @@ export function TopBar({
               {alertCount}
             </span>
           )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onChangeDataMode(modeInfo.next)}
-          title={`Telemetry source: ${modeInfo.label}. Click to switch MOCK / REPLAY / LIVE.`}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.1] hover:border-white/[0.22] text-[10px] font-mono tracking-wider text-zinc-200 transition-colors cursor-pointer"
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              dataMode === 'live' && !isLiveConnected
-                ? 'bg-red-500'
-                : `${modeInfo.dot} ${dataMode === 'live' ? 'animate-pulse' : ''}`
-            }`}
-          />
-          <span>{modeInfo.label}</span>
         </button>
       </div>
     </header>

@@ -348,6 +348,23 @@ export function pointOverlapsOtherObjects(
   return false;
 }
 
+export function stageInsideLandOnly(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  rot: number,
+  layout: FestivalLayout,
+  customPoints?: Vec2[],
+): boolean {
+  const lands = getLandPolys(layout);
+  if (lands.length === 0) return true;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const pts = [...stagePolygon(x, y, w, h, rot, customPoints), { x: cx, y: cy }];
+  return lands.some((l) => pts.every((c) => pointInPolygon(c.x, c.y, l.points)));
+}
+
 export function stageFitsInLand(
   x: number,
   y: number,
@@ -361,12 +378,148 @@ export function stageFitsInLand(
   if (stageOverlapsObjects(x, y, w, h, rot, layout, ignoreIds, customPoints)) {
     return false;
   }
-  const lands = getLandPolys(layout);
-  if (lands.length === 0) return true;
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-  const pts = [...stagePolygon(x, y, w, h, rot, customPoints), { x: cx, y: cy }];
-  return lands.some((l) => pts.every((c) => pointInPolygon(c.x, c.y, l.points)));
+  return stageInsideLandOnly(x, y, w, h, rot, layout, customPoints);
+}
+
+const PUSH_OUT_ANGLES: number[] = [
+  // Cardinal directions first (cleanest slide-out)
+  0,
+  Math.PI / 2,
+  Math.PI,
+  (3 * Math.PI) / 2,
+  // Diagonals
+  Math.PI / 4,
+  (3 * Math.PI) / 4,
+  (5 * Math.PI) / 4,
+  (7 * Math.PI) / 4,
+  // 22.5° intermediates
+  Math.PI / 8,
+  (3 * Math.PI) / 8,
+  (5 * Math.PI) / 8,
+  (7 * Math.PI) / 8,
+  (9 * Math.PI) / 8,
+  (11 * Math.PI) / 8,
+  (13 * Math.PI) / 8,
+  (15 * Math.PI) / 8,
+];
+
+const PUSH_OUT_RADII: number[] = [
+  0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 38, 44, 50, 60,
+];
+
+function snapCandidate(x: number, y: number, snap: boolean): Vec2 {
+  if (snap) return { x: Math.round(x), y: Math.round(y) };
+  return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
+}
+
+/**
+ * Resolve a dropped stage position: if it overlaps another object or leaves land,
+ * push it to the nearest non-overlapping position inside the land boundary.
+ */
+export function findNearestValidStagePosition(
+  targetX: number,
+  targetY: number,
+  w: number,
+  h: number,
+  rot: number,
+  layout: FestivalLayout,
+  snap: boolean,
+  ignoreIds?: Set<string>,
+  customPoints?: Vec2[],
+  fallback?: Vec2,
+): Vec2 {
+  if (stageFitsInLand(targetX, targetY, w, h, rot, layout, ignoreIds, customPoints)) {
+    return { x: targetX, y: targetY };
+  }
+  for (const r of PUSH_OUT_RADII) {
+    for (const ang of PUSH_OUT_ANGLES) {
+      const rx = targetX + Math.cos(ang) * r;
+      const ry = targetY + Math.sin(ang) * r;
+      const cand = snapCandidate(rx, ry, snap);
+      if (stageFitsInLand(cand.x, cand.y, w, h, rot, layout, ignoreIds, customPoints)) {
+        return cand;
+      }
+      if (snap) {
+        const fine = { x: Math.round(rx * 2) / 2, y: Math.round(ry * 2) / 2 };
+        if (stageFitsInLand(fine.x, fine.y, w, h, rot, layout, ignoreIds, customPoints)) {
+          return fine;
+        }
+      }
+    }
+  }
+  return fallback ?? { x: targetX, y: targetY };
+}
+
+/**
+ * Resolve a dropped point entity (guard or ad spot): if it overlaps another object
+ * or leaves land, push it to the nearest non-overlapping spot inside land.
+ */
+export function findNearestValidPointPosition(
+  target: Vec2,
+  layout: FestivalLayout,
+  snap: boolean,
+  ignore?: string | Set<string>,
+  fallback?: Vec2,
+): Vec2 {
+  if (pointInAnyLand(target.x, target.y, layout) && !pointOverlapsOtherObjects(target, layout, ignore)) {
+    return target;
+  }
+  for (const r of PUSH_OUT_RADII) {
+    for (const ang of PUSH_OUT_ANGLES) {
+      const rx = target.x + Math.cos(ang) * r;
+      const ry = target.y + Math.sin(ang) * r;
+      const cand = snapCandidate(rx, ry, snap);
+      if (pointInAnyLand(cand.x, cand.y, layout) && !pointOverlapsOtherObjects(cand, layout, ignore)) {
+        return cand;
+      }
+      if (snap) {
+        const fine = { x: Math.round(rx * 2) / 2, y: Math.round(ry * 2) / 2 };
+        if (pointInAnyLand(fine.x, fine.y, layout) && !pointOverlapsOtherObjects(fine, layout, ignore)) {
+          return fine;
+        }
+      }
+    }
+  }
+  return fallback ?? target;
+}
+
+/**
+ * Resolve a dropped gate position: if it overlaps another object or leaves land,
+ * push it to the nearest non-overlapping spot inside land.
+ */
+export function findNearestValidGatePosition(
+  gate: Pick<Gate, 'x' | 'y' | 'width' | 'rotation'>,
+  layout: FestivalLayout,
+  snap: boolean,
+  ignore?: string | Set<string>,
+  fallback?: Vec2,
+): Vec2 {
+  if (pointInAnyLand(gate.x, gate.y, layout) && !gateOverlapsObjects(gate, layout, ignore)) {
+    return { x: gate.x, y: gate.y };
+  }
+  for (const r of PUSH_OUT_RADII) {
+    for (const ang of PUSH_OUT_ANGLES) {
+      const rx = gate.x + Math.cos(ang) * r;
+      const ry = gate.y + Math.sin(ang) * r;
+      const cand = snapCandidate(rx, ry, snap);
+      if (
+        pointInAnyLand(cand.x, cand.y, layout) &&
+        !gateOverlapsObjects({ ...gate, x: cand.x, y: cand.y }, layout, ignore)
+      ) {
+        return cand;
+      }
+      if (snap) {
+        const fine = { x: Math.round(rx * 2) / 2, y: Math.round(ry * 2) / 2 };
+        if (
+          pointInAnyLand(fine.x, fine.y, layout) &&
+          !gateOverlapsObjects({ ...gate, x: fine.x, y: fine.y }, layout, ignore)
+        ) {
+          return fine;
+        }
+      }
+    }
+  }
+  return fallback ?? { x: gate.x, y: gate.y };
 }
 
 /**

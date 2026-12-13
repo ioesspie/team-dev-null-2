@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -130,10 +130,13 @@ impl AppState {
 pub fn spawn_sim_loop(state: AppState) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(33));
+        // Skip missed ticks instead of bursting back-to-back so 8x/16x never starves WebSocket frames
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut telemetry_counter: u32 = 0;
 
         loop {
             interval.tick().await;
+            let tick_start = Instant::now();
             let mut frame_to_send: Option<Bytes> = None;
             let mut telemetry_to_send: Option<String> = None;
 
@@ -141,12 +144,14 @@ pub fn spawn_sim_loop(state: AppState) {
                 let mut eng = state.engine.lock().unwrap();
                 if eng.running {
                     let mult = eng.layout.config.speed_multiplier.clamp(0.5, 16.0);
-                    // Keep dt <= ~0.089s per substep (safe against tunneling) while capping substeps
-                    // so 8x and 16x actually run at full wall-clock speed without CPU-throttling!
-                    let substeps = (mult / 2.6).ceil().clamp(1.0, 6.0) as usize;
+                    // Finer substepping (up to 8 substeps at 16x -> dt <= 0.067s) kept fluid by 22ms frame budget
+                    let substeps = (mult / 2.0).ceil().clamp(1.0, 8.0) as usize;
                     let dt = (1.0 / 30.0) * (mult / substeps as f32);
-                    for _ in 0..substeps {
+                    for step_idx in 0..substeps {
                         eng.step(dt);
+                        if step_idx > 0 && tick_start.elapsed() >= Duration::from_millis(22) {
+                            break;
+                        }
                     }
                     {
                         let ver = state.venue_version();

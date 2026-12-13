@@ -51,16 +51,16 @@ import type {
 } from '../types/live';
 
 export type InspectorTab = 'ops' | 'stats' | 'ads' | 'proof';
-export type AdTimeWindowId = 'full' | 'warmup' | 'headliner' | 'late';
+export type AdTimeWindowId = 'now' | 'full' | 'warmup' | 'headliner';
 
 export const AD_TIME_WINDOWS: Record<
   AdTimeWindowId,
   { id: AdTimeWindowId; label: string; shortLabel: string; fromTick: number; toTick: number }
 > = {
+  now: { id: 'now', label: 'Current Heatmap', shortLabel: 'Live Now', fromTick: -1, toTick: -1 },
   full: { id: 'full', label: 'Full Evening (20:00–23:30)', shortLabel: '20:00–23:30', fromTick: 0, toTick: 42 },
   warmup: { id: 'warmup', label: 'Warm-up (20:00–21:00)', shortLabel: '20:00–21:00', fromTick: 0, toTick: 12 },
   headliner: { id: 'headliner', label: 'Headliner Peak (21:15–22:15)', shortLabel: '21:15–22:15', fromTick: 15, toTick: 27 },
-  late: { id: 'late', label: 'Late Coast (22:15–23:30)', shortLabel: '22:15–23:30', fromTick: 27, toTick: 42 },
 };
 
 interface LiveStoreState {
@@ -136,6 +136,7 @@ interface LiveStoreState {
   setLastCameraView: (view: CameraView) => void;
 
   loadSimulatorSessionLayout: () => void;
+  importLayoutJson: (layout: FestivalLayout, name?: string) => Promise<void>;
   resetCanonicalVenue: () => void;
 
   addToast: (level: ToastMessage['level'], title: string, detail?: string) => void;
@@ -190,7 +191,11 @@ export const useLiveStore = create<LiveStoreState>((set, get) => {
     const win = AD_TIME_WINDOWS[windowId];
     const grids: Float32Array[] = [];
 
-    if (activeSource && state.summaries.length > 0 && state.dataMode !== 'live') {
+    if (windowId === 'now') {
+      if (state.currentTick) {
+        grids.push(state.currentTick.grid);
+      }
+    } else if (activeSource && state.summaries.length > 0 && state.dataMode !== 'live') {
       const matching = state.summaries.filter(
         (s) => s.tick >= win.fromTick && s.tick <= win.toTick,
       );
@@ -276,7 +281,10 @@ export const useLiveStore = create<LiveStoreState>((set, get) => {
           : 'connected',
     });
 
-    if (state.adValueRows.length === 0 || state.dataMode === 'live') {
+    if (state.adWindowId === 'now') {
+      const adRows = computeAdValueAnalytics([tickData.grid], coverageMask, zoneIndices);
+      set({ adValueRows: adRows });
+    } else if (state.adValueRows.length === 0 || state.dataMode === 'live') {
       void recomputeAdValueWindow(state.adWindowId);
     }
   };
@@ -313,7 +321,7 @@ export const useLiveStore = create<LiveStoreState>((set, get) => {
     selectedZoneId: null,
     selectedCameraId: initialVenue.cameras[2]?.id ?? initialVenue.cameras[0].id,
     selectedAlternativeGateId: null,
-    adWindowId: 'full',
+    adWindowId: 'now',
 
     dispatch: null,
     alerts: [],
@@ -692,6 +700,55 @@ export const useLiveStore = create<LiveStoreState>((set, get) => {
         get().triggerFitView();
       } catch (err) {
         pushToast('error', 'Failed to read Simulator layout', err instanceof Error ? err.message : undefined);
+      }
+    },
+
+    importLayoutJson: async (layout, name) => {
+      try {
+        if (!layout || !Array.isArray(layout.stages)) {
+          pushToast('error', 'Invalid festival JSON', 'File must contain a valid festival layout with stages.');
+          return;
+        }
+        const label = name?.trim() || 'Imported Festival Layout';
+        const adapted = adaptSimulatorLayoutToVenue(layout, label);
+        const nav = buildLiveNavGrid(adapted);
+        const mask = buildCameraCoverageMask(adapted);
+        const zIdx = buildZoneCellIndices(adapted);
+        zoneHistory.clear();
+        set({
+          venue: adapted,
+          navGrid: nav,
+          coverageMask: mask,
+          zoneIndices: zIdx,
+          selectedZoneId: null,
+          dispatch: null,
+          selectedAlternativeGateId: null,
+        });
+
+        try {
+          localStorage.setItem(
+            SIM_SESSION_STORAGE_KEY,
+            JSON.stringify({ projectName: label, layout }),
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+
+        // Rebuild active source for the new venue so heatmap, zones & ads match immediately
+        const mode = get().dataMode;
+        const src = createSource(mode, adapted);
+        activeSource = src;
+        await src.init();
+        const summaries = src.getTimelineSummaries();
+        const targetIdx = Math.min(get().currentTickIndex, Math.max(0, summaries.length - 1));
+        set({ summaries, tickCount: summaries.length });
+        const tickNum = summaries[targetIdx]?.tick ?? 0;
+        const td = await src.getTick(tickNum);
+        applyDensityTick(td, targetIdx);
+        get().triggerFitView();
+        pushToast('info', 'Imported festival layout', label);
+      } catch (err) {
+        pushToast('error', 'Failed to import JSON', err instanceof Error ? err.message : undefined);
       }
     },
 

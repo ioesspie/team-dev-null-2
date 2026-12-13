@@ -517,6 +517,8 @@ export function adaptSimulatorLayoutToVenue(
     y: (srcH - p.y) * sy,
   });
 
+  const scaleMin = Math.min(sx, sy);
+
   const adaptedCad: FestivalLayout = {
     ...simLayout,
     width: VENUE_WIDTH_M,
@@ -526,35 +528,52 @@ export function adaptSimulatorLayoutToVenue(
       ...l,
       points: l.points.map(mapPt),
     })),
-    stages: simLayout.stages.map((s) => ({
+    zones: simLayout.zones?.map((z) => ({
+      ...z,
+      points: z.points.map(mapPt),
+    })),
+    roads: simLayout.roads?.map((r) => ({
+      ...r,
+      points: r.points.map(mapPt),
+      width: (r.width || 6) * scaleMin,
+      edge_widths: r.edge_widths?.map((ew) => ew * scaleMin),
+    })),
+    stages: (simLayout.stages ?? []).map((s) => ({
       ...s,
       x: s.x * sx,
       y: (srcH - s.y - s.height) * sy,
       width: s.width * sx,
       height: s.height * sy,
       rotation: s.rotation ? -s.rotation : 0,
+      custom_points: s.custom_points?.map((cp) => ({
+        x: cp.x * sx,
+        y: -cp.y * sy,
+      })),
     })),
-    fences: simLayout.fences.map((f) => ({
+    fences: (simLayout.fences ?? []).map((f) => ({
       ...f,
       points: f.points.map(mapPt),
     })),
-    gates: simLayout.gates.map((g) => ({
+    gates: (simLayout.gates ?? []).map((g) => ({
       ...g,
       x: g.x * sx,
       y: (srcH - g.y) * sy,
-      width: g.width * Math.min(sx, sy),
+      width: (g.width || 6) * scaleMin,
+      rotation: g.rotation ? -g.rotation : 0,
     })),
-    ad_spots: simLayout.ad_spots.map((a) => ({
+    ad_spots: (simLayout.ad_spots ?? []).map((a) => ({
       ...a,
       x: a.x * sx,
       y: (srcH - a.y) * sy,
-      radius: a.radius * Math.min(sx, sy),
+      radius: (a.radius || 4) * scaleMin,
+      rotation: a.rotation ? -a.rotation : 0,
     })),
-    guards: simLayout.guards.map((g) => ({
+    guards: (simLayout.guards ?? []).map((g) => ({
       ...g,
       x: g.x * sx,
       y: (srcH - g.y) * sy,
-      radius: g.radius * Math.min(sx, sy),
+      radius: (g.radius || 3) * scaleMin,
+      patrol_route: g.patrol_route?.map(mapPt),
     })),
   };
 
@@ -572,7 +591,22 @@ export function adaptSimulatorLayoutToVenue(
     return { x: sxSum / pts.length, y: sySum / pts.length };
   };
 
+  const clampM = (v: number, max: number) => Math.max(0, Math.min(max, v));
+  const rectPolyM = (x0: number, y0: number, x1: number, y1: number): Vec2[] => {
+    const lx = clampM(Math.min(x0, x1), VENUE_WIDTH_M);
+    const rx = clampM(Math.max(x0, x1), VENUE_WIDTH_M);
+    const ty = clampM(Math.min(y0, y1), VENUE_HEIGHT_M);
+    const by = clampM(Math.max(y0, y1), VENUE_HEIGHT_M);
+    return toGridPts([
+      { x: lx, y: ty },
+      { x: rx, y: ty },
+      { x: rx, y: by },
+      { x: lx, y: by },
+    ]);
+  };
+
   const adaptedZones = [
+    // 1. Named CAD Zones
     ...(simLayout.zones ?? []).map((z, idx) => {
       const poly = toGridPts(z.points.map(mapPt));
       const fullName = z.name || `Zone ${idx + 1}`;
@@ -583,16 +617,19 @@ export function adaptSimulatorLayoutToVenue(
         kind: 'plaza' as const,
         polygon: poly,
         labelPos: centroid(poly),
-        adWeight: 1.0,
+        adWeight: 1.15,
       };
     }),
+    // 2. Stages (expanded by viewing apron so standing audience around the stage is captured)
     ...adaptedCad.stages.map((st, idx) => {
-      const poly = toGridPts([
-        { x: st.x, y: st.y },
-        { x: st.x + st.width, y: st.y },
-        { x: st.x + st.width, y: st.y + st.height },
-        { x: st.x, y: st.y + st.height },
-      ]);
+      const padX = Math.max(10, 10 * sx);
+      const padY = Math.max(8, 8 * sy);
+      const poly = rectPolyM(
+        st.x - padX,
+        st.y - padY,
+        st.x + st.width + padX,
+        st.y + st.height + padY,
+      );
       const fullName = st.name || `Stage ${idx + 1}`;
       return {
         id: st.id || `stage-zone-${idx}`,
@@ -601,9 +638,75 @@ export function adaptSimulatorLayoutToVenue(
         kind: 'stage_bowl' as const,
         polygon: poly,
         labelPos: centroid(poly),
-        adWeight: st.kind === 'main' ? 1.8 : 1.3,
+        adWeight: st.kind === 'main' ? 1.8 : st.kind === 'vip' ? 1.55 : 1.35,
       };
     }),
+    // 3. Ad Spots & Attractions (Food, Ferris, Arcade, Chill, Sponsorships)
+    ...(adaptedCad.ad_spots ?? []).map((ad, idx) => {
+      const r = Math.max(10, Math.min(24, (ad.radius || 6) * 1.4));
+      const pts: Vec2[] = [];
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2;
+        pts.push({
+          x: clampM(ad.x + Math.cos(ang) * r, VENUE_WIDTH_M),
+          y: clampM(ad.y + Math.sin(ang) * r, VENUE_HEIGHT_M),
+        });
+      }
+      const poly = toGridPts(pts);
+      const fullName = ad.name || `Ad Spot ${idx + 1}`;
+      return {
+        id: ad.id || `ad-zone-${idx}`,
+        name: fullName,
+        shortName: fullName.slice(0, 14),
+        kind: 'plaza' as const,
+        polygon: poly,
+        labelPos: { x: ad.x / CELL_M, y: ad.y / CELL_M },
+        adWeight: ad.kind === 'ad' ? 1.5 : 1.3,
+      };
+    }),
+    // 4. Gates (Entrances, Exits, VIP Entries, Queues — high-visibility chokepoints)
+    ...(adaptedCad.gates ?? []).map((g, idx) => {
+      const halfW = Math.max(10, (g.width || 6) * 0.85);
+      const halfH = Math.max(9, 6 * sy);
+      const poly = rectPolyM(g.x - halfW, g.y - halfH, g.x + halfW, g.y + halfH);
+      const fullName = g.name || `Gate ${idx + 1}`;
+      return {
+        id: g.id || `gate-zone-${idx}`,
+        name: fullName,
+        shortName: fullName.slice(0, 14),
+        kind: 'entrance' as const,
+        polygon: poly,
+        labelPos: { x: g.x / CELL_M, y: g.y / CELL_M },
+        adWeight: g.kind === 'vip_entrance' ? 1.4 : 1.15,
+      };
+    }),
+    // 5. Roads / Promenades (corridor ad inventory along walkways)
+    ...(adaptedCad.roads ?? [])
+      .filter((r) => r.points && r.points.length >= 2)
+      .map((r, idx) => {
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const pt of r.points) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+        const pad = Math.max(6, (r.width || 6) * 0.7);
+        const poly = rectPolyM(minX - pad, minY - pad, maxX + pad, maxY + pad);
+        const fullName = r.name || `Promenade ${idx + 1}`;
+        return {
+          id: r.id || `road-zone-${idx}`,
+          name: fullName,
+          shortName: fullName.slice(0, 14),
+          kind: 'corridor' as const,
+          polygon: poly,
+          labelPos: centroid(poly),
+          adWeight: 1.2,
+        };
+      }),
   ];
 
   // Derive emergency ambulance gates strictly from the Builder's gates (or 2 clean perimeter entries if none)
@@ -617,12 +720,16 @@ export function adaptSimulatorLayoutToVenue(
     preferredCorridor: (['C1', 'C2', 'C3'][idx % 3] as 'C1' | 'C2' | 'C3'),
   }));
 
-  // Derive medical posts strictly from Builder medics (no Beach Please sample posts)
+  // Derive medical posts strictly from Builder medics (check both role and mode)
   const medicalPosts = adaptedCad.guards
-    .filter((g) => String(g.mode ?? '').toLowerCase().includes('medic'))
+    .filter((g) => {
+      const roleStr = String(g.role ?? '').toLowerCase();
+      const modeStr = String(g.mode ?? '').toLowerCase();
+      return roleStr.includes('medic') || modeStr.includes('medic');
+    })
     .map((g, idx) => ({
       id: g.id || `med-${idx + 1}`,
-      name: `First Aid #${idx + 1}`,
+      name: g.name || `First Aid #${idx + 1}`,
       cell: { x: clampCellX(g.x), y: clampCellY(g.y) },
     }));
 

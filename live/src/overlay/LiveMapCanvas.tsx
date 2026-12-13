@@ -25,6 +25,7 @@ import {
   adIndexToFill,
   renderHeatmapToOffscreen,
   renderNoCoverageMaskToOffscreen,
+  sampleSpotHeatmapDensity,
 } from './heatmapRenderer';
 
 interface HoverInfo {
@@ -268,10 +269,10 @@ export function LiveMapCanvas() {
         ctx.stroke();
       }
 
-      // 3. Smooth Bilinear Density Heatmap (Live Ops mode only)
-      if (!isAdsMapMode && layers.heatmap && heatmapOffscreenRef.current) {
+      // 3. Smooth Bilinear Density Heatmap (full opacity in Live Ops, subtle underlay in Ads mode)
+      if (layers.heatmap && heatmapOffscreenRef.current) {
         ctx.save();
-        ctx.globalAlpha = heatmapOpacity;
+        ctx.globalAlpha = isAdsMapMode ? heatmapOpacity * 0.32 : heatmapOpacity;
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(
@@ -338,7 +339,7 @@ export function LiveMapCanvas() {
       if (isAdsMapMode || layers.zones) {
         const telById = new Map(zoneTelemetry.map((z) => [z.zoneId, z]));
         const adById = new Map(adValueRows.map((r) => [r.zoneId, r]));
-        const maxAdIdx = Math.max(1, ...adValueRows.map((r) => r.relativeAdIndex));
+        const maxAdIdx = Math.max(0.01, ...adValueRows.map((r) => r.relativeAdIndex));
 
         for (const zone of venue.zones) {
           const tel = telById.get(zone.id);
@@ -354,11 +355,14 @@ export function LiveMapCanvas() {
 
           if (isAdsMapMode && adRow) {
             const adStyle = adIndexToFill(adRow.relativeAdIndex, maxAdIdx);
+            ctx.save();
             ctx.fillStyle = adStyle.fill;
             ctx.fill();
             ctx.strokeStyle = isSelected ? '#ffffff' : adStyle.stroke;
             ctx.lineWidth = isSelected ? 2.4 : 1.5;
+            if (!isSelected) ctx.setLineDash([5, 3]);
             ctx.stroke();
+            ctx.restore();
 
             if (scale >= 1.0) {
               const lx = cToX(zone.labelPos.x);
@@ -510,6 +514,51 @@ export function LiveMapCanvas() {
         ctx.restore();
       }
 
+      // 8b. Builder Colored Zones (exact color + opacity from Builder JSON)
+      for (const z of venue.cadLayout.zones ?? []) {
+        if (!z.points || z.points.length < 3) continue;
+        ctx.save();
+        ctx.beginPath();
+        z.points.forEach((pt, idx) => {
+          if (idx === 0) ctx.moveTo(mToX(pt.x), mToY(pt.y));
+          else ctx.lineTo(mToX(pt.x), mToY(pt.y));
+        });
+        ctx.closePath();
+        ctx.globalAlpha = typeof z.opacity === 'number' ? Math.max(0.08, Math.min(0.45, z.opacity)) : 0.2;
+        ctx.fillStyle = z.color || '#38bdf8';
+        ctx.fill();
+        ctx.globalAlpha = 0.7;
+        ctx.strokeStyle = z.color || '#38bdf8';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 8c. Builder Roads (asphalt ribbon + dashed centerline)
+      for (const road of venue.cadLayout.roads ?? []) {
+        if (!road.points || road.points.length < 2) continue;
+        const pxPerM = Math.max(0.5, Math.abs(mToX(1) - mToX(0)));
+        const roadWidthPx = Math.max(4, (road.width || 6) * pxPerM);
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        road.points.forEach((pt, idx) => {
+          if (idx === 0) ctx.moveTo(mToX(pt.x), mToY(pt.y));
+          else ctx.lineTo(mToX(pt.x), mToY(pt.y));
+        });
+        ctx.strokeStyle = 'rgba(56, 58, 66, 0.78)';
+        ctx.lineWidth = roadWidthPx;
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(212, 212, 216, 0.35)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([6, 6]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // 9. CAD Venue Features: Stages (reusing @sim/utils/geometry stagePolygon)
       for (const stage of venue.cadLayout.stages) {
         const poly = stagePolygon(
@@ -526,9 +575,19 @@ export function LiveMapCanvas() {
           else ctx.lineTo(mToX(pt.x), mToY(pt.y));
         });
         ctx.closePath();
-        ctx.fillStyle = stage.kind === 'main' ? '#2c2c34' : '#25252b';
+        ctx.fillStyle =
+          stage.kind === 'vip'
+            ? '#332916'
+            : stage.kind === 'main'
+              ? '#2c2c34'
+              : '#25252b';
         ctx.fill();
-        ctx.strokeStyle = stage.kind === 'main' ? '#e5e5e5' : '#9a9aa6';
+        ctx.strokeStyle =
+          stage.kind === 'vip'
+            ? '#f59e0b'
+            : stage.kind === 'main'
+              ? '#e5e5e5'
+              : '#9a9aa6';
         ctx.lineWidth = stage.kind === 'main' ? 1.8 : 1.2;
         ctx.stroke();
 
@@ -543,17 +602,174 @@ export function LiveMapCanvas() {
         ctx.textBaseline = 'alphabetic';
       }
 
-      // Physical Barrier Fences
+      // Physical Barrier Fences & Queue Lanes
       for (const fence of venue.cadLayout.fences) {
         if (fence.points.length < 2) continue;
+        ctx.save();
         ctx.beginPath();
         fence.points.forEach((pt, idx) => {
           if (idx === 0) ctx.moveTo(mToX(pt.x), mToY(pt.y));
           else ctx.lineTo(mToX(pt.x), mToY(pt.y));
         });
-        ctx.strokeStyle = fence.vip ? '#f59e0b' : '#d4d4d8';
-        ctx.lineWidth = 2.2;
+        const isQueue = fence.kind === 'queue' || fence.kind === 'vip_queue';
+        ctx.strokeStyle =
+          fence.vip || fence.kind === 'vip_queue'
+            ? '#f59e0b'
+            : isQueue
+              ? '#38bdf8'
+              : '#d4d4d8';
+        ctx.lineWidth = isQueue ? 1.8 : 2.2;
+        if (isQueue) ctx.setLineDash([5, 3]);
         ctx.stroke();
+        ctx.restore();
+      }
+
+      // Attractions / Ad Spots (colored by live heatmap importance in Ads mode!)
+      const adSpotsList = venue.cadLayout.ad_spots ?? [];
+      const adSpotScores =
+        isAdsMapMode && currentTick
+          ? adSpotsList.map((ad) =>
+              sampleSpotHeatmapDensity(
+                currentTick.grid,
+                coverageMask,
+                ad.x,
+                ad.y,
+                ad.radius || 6,
+              ),
+            )
+          : [];
+      const maxSpotScore = Math.max(
+        0.01,
+        ...adSpotScores,
+        (currentTick?.summary?.peakDensity ?? 0) * 0.65,
+      );
+
+      for (let i = 0; i < adSpotsList.length; i++) {
+        const ad = adSpotsList[i];
+        const ax = mToX(ad.x);
+        const ay = mToY(ad.y);
+        const rPx = Math.max(7, (ad.radius || 4) * Math.max(0.5, Math.abs(mToX(1) - mToX(0))));
+
+        if (isAdsMapMode) {
+          const score = adSpotScores[i] ?? 0;
+          const tier = adIndexToFill(score, maxSpotScore);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(ax, ay, rPx, 0, Math.PI * 2);
+          ctx.fillStyle = tier.fill;
+          ctx.fill();
+          ctx.strokeStyle = tier.stroke;
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(ad.name, ax, ay - 5);
+          ctx.fillStyle = tier.badgeText;
+          ctx.font = '700 8px ui-monospace, SFMono-Regular, monospace';
+          ctx.fillText(tier.tierLabel, ax, ay + 6);
+          ctx.restore();
+        } else {
+          const kindColor =
+            ad.color ||
+            (ad.kind === 'food'
+              ? '#fb923c'
+              : ad.kind === 'ferris'
+                ? '#c084fc'
+                : ad.kind === 'arcade'
+                  ? '#38bdf8'
+                  : ad.kind === 'chill'
+                    ? '#34d399'
+                    : '#facc15');
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(ax, ay, rPx, 0, Math.PI * 2);
+          ctx.fillStyle = `${kindColor}28`;
+          ctx.fill();
+          ctx.strokeStyle = kindColor;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          ctx.fillStyle = '#f4f4f5';
+          ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(ad.name, ax, ay);
+          ctx.restore();
+        }
+      }
+
+      // All Builder Gates (entrances, VIP, exits, queues, spawns, parking)
+      for (const gate of venue.cadLayout.gates ?? []) {
+        const gx = mToX(gate.x);
+        const gy = mToY(gate.y);
+        const halfW = Math.max(6, ((gate.width || 6) * Math.max(0.5, Math.abs(mToX(1) - mToX(0)))) / 2);
+        const rot = gate.rotation ?? 0;
+        const gateColor =
+          gate.kind === 'exit'
+            ? '#fb7185'
+            : gate.kind === 'vip_entrance'
+              ? '#f59e0b'
+              : gate.kind === 'parking'
+                ? '#60a5fa'
+                : gate.kind === 'spawn'
+                  ? '#a78bfa'
+                  : gate.kind === 'queue'
+                    ? '#22d3ee'
+                    : '#34d399';
+
+        ctx.save();
+        ctx.translate(gx, gy);
+        ctx.rotate(rot);
+        ctx.strokeStyle = gateColor;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-halfW, 0);
+        ctx.lineTo(halfW, 0);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.save();
+        ctx.fillStyle = gateColor;
+        ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(gate.name, gx, gy - 6);
+        ctx.restore();
+      }
+
+      // Guards & Patrol Routes
+      for (const guard of venue.cadLayout.guards ?? []) {
+        const isMedic =
+          String(guard.role ?? '').toLowerCase().includes('medic') ||
+          String(guard.mode ?? '').toLowerCase().includes('medic');
+        if (guard.patrol_route && guard.patrol_route.length >= 2) {
+          ctx.save();
+          ctx.beginPath();
+          guard.patrol_route.forEach((pt, idx) => {
+            if (idx === 0) ctx.moveTo(mToX(pt.x), mToY(pt.y));
+            else ctx.lineTo(mToX(pt.x), mToY(pt.y));
+          });
+          ctx.strokeStyle = isMedic ? 'rgba(239, 68, 68, 0.5)' : 'rgba(56, 189, 248, 0.45)';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (!isMedic) {
+          const gx = mToX(guard.x);
+          const gy = mToY(guard.y);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(gx, gy, 5, 0, Math.PI * 2);
+          ctx.fillStyle = '#0ea5e9';
+          ctx.fill();
+          ctx.strokeStyle = '#e0f2fe';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.restore();
+        }
       }
 
       // Medical Posts (+)
@@ -934,19 +1150,6 @@ export function LiveMapCanvas() {
         }`}
       />
 
-      {/* Business & Ads Mode Floating Header Pill */}
-      {isAdsMapMode && (
-        <div className="absolute top-3 left-3 z-20 px-3 py-1.5 rounded-md bg-[#16161a]/92 border border-orange-500/50 text-xs flex items-center gap-2.5 shadow-lg backdrop-blur-sm">
-          <span className="w-2 h-2 rounded-full bg-orange-400" />
-          <span className="font-semibold text-orange-200">
-            Business &amp; Ads — Spatial Zone Valuation Map
-          </span>
-          <span className="text-[10px] font-mono text-[#9e9ea6]">
-            Click any zone to inspect sponsorship story
-          </span>
-        </div>
-      )}
-
       {/* Medic Tool Active Hint */}
       {!isAdsMapMode && activeTool === 'medic' && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-md bg-red-950/90 border border-red-500/60 text-red-100 text-xs flex items-center gap-2 shadow-lg">
@@ -1000,37 +1203,35 @@ export function LiveMapCanvas() {
         </div>
       )}
 
-      {/* Bottom-Left Floating Legend (Crowd Density in Live Ops OR Valuation Tiers in Business & Ads) */}
+      {/* Bottom-Left Floating Legend (Crowd Density in Live Ops OR Ad Importance in Ads mode) */}
       {isAdsMapMode ? (
         <div className="absolute bottom-3 left-3 z-10 rounded-md border border-orange-500/40 bg-[#1a1a1f]/94 backdrop-blur-sm px-3 py-2 text-[10px] shadow-lg space-y-1.5">
-          <div className="font-mono uppercase tracking-wider text-orange-200/90 flex items-center justify-between gap-4">
-            <span>Ad-Space Valuation Tier (Indicative)</span>
-            <span className="text-[#8a8a92]">Index &amp; Est. EUR</span>
+          <div className="font-mono uppercase tracking-wider text-orange-200/90">
+            Ad Importance (Heatmap)
           </div>
           <div className="flex items-center gap-3 font-mono">
             <span className="flex items-center gap-1 text-orange-300">
               <i className="w-2.5 h-2.5 rounded-xs bg-[#F97316] inline-block" />
-              Premium (Top)
+              Premium
             </span>
             <span className="flex items-center gap-1 text-amber-300">
               <i className="w-2.5 h-2.5 rounded-xs bg-[#F59E0B] inline-block" />
-              High Value
+              High
             </span>
             <span className="flex items-center gap-1 text-cyan-300">
               <i className="w-2.5 h-2.5 rounded-xs bg-[#06B6D4] inline-block" />
-              Mid-Tier
+              Mid
             </span>
             <span className="flex items-center gap-1 text-emerald-300">
               <i className="w-2.5 h-2.5 rounded-xs bg-[#10B981] inline-block" />
-              Entry
+              Low
             </span>
           </div>
         </div>
       ) : (
         <div className="absolute bottom-3 left-3 z-10 rounded-md border border-[#363638] bg-[#1f1f22]/92 backdrop-blur-sm px-2.5 py-2 text-[10px] shadow-lg space-y-1.5">
-          <div className="font-mono uppercase tracking-wider text-[#9a9aa0] flex items-center justify-between gap-4">
-            <span>Crowd Density (ppl/m²)</span>
-            <span className="text-[#7a7a7e]">2m × 2m grid</span>
+          <div className="font-mono uppercase tracking-wider text-[#9a9aa0]">
+            Crowd Density (ppl/m²)
           </div>
           <div className="flex items-center gap-2.5 font-mono">
             <span className="flex items-center gap-1">
@@ -1061,9 +1262,6 @@ export function LiveMapCanvas() {
       <div className="absolute bottom-3 right-3 z-10 flex flex-col items-end gap-2">
         {hoverInfo && (
           <div className="rounded-sm border border-[#363638] bg-[#1f1f22]/92 px-2.5 py-1 text-[10px] font-mono text-[#d4d4d4] flex items-center gap-2.5 shadow">
-            <span className="text-[#8a8a8e]">
-              CELL ({hoverInfo.cell.x}, {hoverInfo.cell.y})
-            </span>
             {hoverInfo.zoneName && (
               <span className="text-sky-300 truncate max-w-[160px]">{hoverInfo.zoneName}</span>
             )}

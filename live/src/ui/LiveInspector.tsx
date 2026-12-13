@@ -7,7 +7,6 @@ import {
   Ambulance,
   BarChart3,
   Camera,
-  Crosshair,
   Download,
   MapPin,
   Route,
@@ -104,7 +103,6 @@ export function LiveInspector() {
   const setSelectedCameraId = useLiveStore((s) => s.setSelectedCameraId);
   const setSelectedAlternativeGateId = useLiveStore((s) => s.setSelectedAlternativeGateId);
   const setAdWindowId = useLiveStore((s) => s.setAdWindowId);
-  const setActiveTool = useLiveStore((s) => s.setActiveTool);
   const clearIncident = useLiveStore((s) => s.clearIncident);
   const focusOnCell = useLiveStore((s) => s.focusOnCell);
 
@@ -120,9 +118,9 @@ export function LiveInspector() {
 
   const tabs: { id: InspectorTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'ops', label: 'Ops', icon: Activity },
-    { id: 'stats', label: 'Stats', icon: ShieldAlert },
+    { id: 'stats', label: 'Safety', icon: ShieldAlert },
     { id: 'ads', label: 'Ads', icon: BarChart3 },
-    { id: 'proof', label: 'Proof', icon: Camera },
+    { id: 'proof', label: 'Cams', icon: Camera },
   ];
 
   return (
@@ -178,27 +176,16 @@ export function LiveInspector() {
                   <Ambulance className="w-3.5 h-3.5 text-emerald-400" />
                   Active Dispatch
                 </div>
-                <div className="flex items-center gap-1">
+                {dispatch && (
                   <button
                     type="button"
-                    onClick={() => setActiveTool('medic')}
-                    title="Place new incident (I)"
-                    className="px-1.5 py-0.5 rounded-sm bg-[#161618] border border-[#363638] text-[10px] font-mono text-red-300 hover:border-red-500/60 flex items-center gap-1"
+                    onClick={clearIncident}
+                    title="Clear active incident"
+                    className="p-1 rounded-sm bg-[#161618] border border-[#363638] text-[#8a8a8e] hover:text-white"
                   >
-                    <Crosshair className="w-2.5 h-2.5" />
-                    Place
+                    <Trash2 className="w-3 h-3" />
                   </button>
-                  {dispatch && (
-                    <button
-                      type="button"
-                      onClick={clearIncident}
-                      title="Clear active incident"
-                      className="p-1 rounded-sm bg-[#161618] border border-[#363638] text-[#8a8a8e] hover:text-white"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
 
               {!dispatch ? (
@@ -216,8 +203,7 @@ export function LiveInspector() {
                         {dispatch.incident.label}
                       </div>
                       <div className="text-[10px] font-mono text-[#8a8a8e]">
-                        Cell ({dispatch.incident.cell.x}, {dispatch.incident.cell.y}) · Placed{' '}
-                        {dispatch.incident.placedAtTime}
+                        Placed {dispatch.incident.placedAtTime}
                       </div>
                     </div>
                     <button
@@ -243,13 +229,13 @@ export function LiveInspector() {
                       <div className="text-[11px] font-medium text-[#e5e5e5]">
                         {dispatch.primary.gateName}
                       </div>
-                      <div className="grid grid-cols-3 gap-1 pt-1 text-[10px] font-mono text-[#b0b0b6]">
+                      <div className="grid grid-cols-2 gap-1 pt-1 text-[10px] font-mono text-[#b0b0b6]">
                         <div>
                           <div className="text-[#7a7a7e]">DIST</div>
                           <div className="text-white">{dispatch.primary.distanceM}m</div>
                         </div>
                         <div>
-                          <div className="text-[#7a7a7e]">PEAK</div>
+                          <div className="text-[#7a7a7e]">PEAK DENSITY</div>
                           <div
                             style={{
                               color:
@@ -264,10 +250,6 @@ export function LiveInspector() {
                           >
                             {dispatch.primary.peakDensity.toFixed(1)} p/m²
                           </div>
-                        </div>
-                        <div>
-                          <div className="text-[#7a7a7e]">COST</div>
-                          <div className="text-white">{dispatch.primary.totalCost.toFixed(0)}</div>
                         </div>
                       </div>
                     </div>
@@ -498,7 +480,7 @@ export function LiveInspector() {
           const totalPm = adValueRows.reduce((s, r) => s + r.personMinutes, 0);
           const totalEur = adValueRows.reduce((s, r) => s + r.estimatedEur, 0);
           const topRow = adValueRows[0] ?? null;
-          const maxIdx = Math.max(1, ...adValueRows.map((r) => r.relativeAdIndex));
+          const maxIdx = Math.max(0.01, ...adValueRows.map((r) => r.relativeAdIndex));
 
           return (
             <div className="space-y-3">
@@ -550,15 +532,6 @@ export function LiveInspector() {
                     {topRow ? `${topRow.relativeAdIndex.toFixed(2)}×` : '—'}
                   </div>
                 </div>
-              </div>
-
-              {/* Methodology Separation Notice */}
-              <div className="rounded-sm border border-orange-500/35 bg-orange-950/15 p-2 text-[10px] text-orange-100/85 leading-snug">
-                <strong className="font-mono uppercase text-[9.5px] text-orange-300">
-                  Measured Traffic vs. Indicative Valuation:
-                </strong>{' '}
-                Person-minutes are measured from crowd density; EUR figures &amp; price index are
-                modeled sponsorship estimates, not binding ad rates.
               </div>
 
               {/* Visual Bar Chart of Relative Price Index */}
@@ -662,7 +635,7 @@ export function LiveInspector() {
           <div className="space-y-3">
             <div className="rounded-sm border border-[#363638] bg-[#1e1e1e] p-2.5 space-y-2">
               <div className="text-[10px] font-mono uppercase tracking-wider text-[#8a8a8e]">
-                Drone Camera Feed &amp; ML Output
+                Camera Feed
               </div>
               <select
                 value={selectedCam.id}
@@ -675,37 +648,22 @@ export function LiveInspector() {
                   </option>
                 ))}
               </select>
-              <div className="text-[10px] font-mono text-[#8a8a8e]">
-                BBox cells: [{selectedCam.bbox.join(', ')}] (end-exclusive)
-              </div>
             </div>
 
             <div className="rounded-sm border border-[#363638] bg-[#1e1e1e] p-2.5 space-y-2">
               <div className="text-[10px] font-mono uppercase text-[#9e9ea4]">
-                Predicted Density Map (CSRNet · MobileNetV3 ONNX)
+                Camera Density Preview
               </div>
               <CameraHeatmapPreview
                 bbox={selectedCam.bbox}
                 grid={currentTick?.grid ?? null}
               />
-              <div className="grid grid-cols-2 gap-2 pt-1 text-[10px] font-mono">
-                <div className="rounded-sm bg-[#161618] border border-[#2e2e34] p-2">
-                  <div className="text-[#7a7a7e]">PREDICTED COUNT</div>
-                  <div className="text-sm font-bold text-white mt-0.5">
-                    {(activeFrameEntry?.predictedCount ?? 0).toLocaleString()}
-                  </div>
-                </div>
-                <div className="rounded-sm bg-[#161618] border border-[#2e2e34] p-2">
-                  <div className="text-[#7a7a7e]">TICK / SHAPE</div>
-                  <div className="text-xs font-semibold text-sky-300 mt-0.5">
-                    #{currentTick?.tick ?? 0} · [150, 200]
-                  </div>
+              <div className="rounded-sm bg-[#161618] border border-[#2e2e34] p-2 text-[10px] font-mono">
+                <div className="text-[#7a7a7e]">ESTIMATED CROWD IN VIEW</div>
+                <div className="text-sm font-bold text-white mt-0.5">
+                  {(activeFrameEntry?.predictedCount ?? 0).toLocaleString()} ppl
                 </div>
               </div>
-              <p className="text-[10px] text-[#8a8a8e] leading-snug">
-                Per-camera drone frames (`frames/index.json`) and `{`{out}.json`}` predictions bind
-                automatically when present in REPLAY or LIVE datasets.
-              </p>
             </div>
           </div>
         )}

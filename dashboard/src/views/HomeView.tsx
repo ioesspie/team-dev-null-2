@@ -55,8 +55,8 @@ const STORY_ACTS: {
   {
     id: 'business-ads',
     num: '04',
-    title: 'Unlock Insights',
-    desc: 'Convert verified foot traffic into transparent dynamic sponsorship pricing.',
+    title: 'Host Insights',
+    desc: 'See how festival organizers prevent crushes, optimize staffing, and prove egress safety.',
     accent: 'text-orange-300 bg-orange-500/12 border-orange-500/30',
     hoverBorder: 'hover:border-orange-400/45 hover:shadow-orange-500/10',
     icon: TrendingUp,
@@ -126,14 +126,14 @@ export function HomeView({ onNavigate }: HomeViewProps) {
 
         <p className="animate-hero-enter-delay-2 mt-6 max-w-xl text-base sm:text-lg text-zinc-400 leading-relaxed">
           From 2D architectural blueprint to real-time Rust physics, aerial Vision AI, emergency
-          routing, and sponsorship intelligence — one seamless festival command story.
+          routing, and actionable host intelligence — one seamless festival command story.
         </p>
 
         {/* Focused Primary Action */}
         <div className="animate-hero-enter-delay-3 mt-9 flex flex-wrap items-center justify-center gap-3">
           <button
             type="button"
-            onClick={() => onNavigate('simulator')}
+            onClick={() => onNavigate('why-us')}
             className="group inline-flex items-center gap-2.5 px-6 py-3 rounded-full bg-white text-[#09090B] font-semibold text-sm hover:bg-zinc-100 hover:scale-[1.02] active:scale-[0.99] transition-all cursor-pointer shadow-[0_0_40px_rgba(6,182,212,0.28)]"
           >
             <span>Begin the Story</span>

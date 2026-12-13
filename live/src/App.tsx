@@ -18,7 +18,6 @@ export default function App() {
   const stepForward = useLiveStore((s) => s.stepForward);
   const pollLiveTick = useLiveStore((s) => s.pollLiveTick);
   const retryLiveConnection = useLiveStore((s) => s.retryLiveConnection);
-  const setDataMode = useLiveStore((s) => s.setDataMode);
   const dismissToast = useLiveStore((s) => s.dismissToast);
 
   useEffect(() => {
@@ -123,15 +122,6 @@ export default function App() {
               <RefreshCw className="w-3 h-3" />
               Retry
             </button>
-            {dataMode !== 'mock' && (
-              <button
-                type="button"
-                onClick={() => void setDataMode('mock')}
-                className="px-2 py-0.5 rounded-sm bg-white/10 hover:bg-white/20 text-[10px] font-mono"
-              >
-                Switch to MOCK
-              </button>
-            )}
           </div>
         </div>
       )}

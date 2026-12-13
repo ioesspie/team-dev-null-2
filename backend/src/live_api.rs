@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::sync::Arc;
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -213,10 +214,159 @@ pub struct LiveSnapshot {
     pub alerts: Vec<AlertItemDto>,
 }
 
+#[derive(Debug, Clone)]
+pub struct CachedZone {
+    pub poly_vec2: Vec<crate::model::Vec2>,
+    pub center: [f32; 2],
+    pub cells: Vec<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedVenue {
+    pub version: u64,
+    pub width: usize,
+    pub height: usize,
+    pub venue: VenueDto,
+    pub zones: Vec<CachedZone>,
+    /// CSR row offsets of length `width * height + 1` into `cell_zone_entries`.
+    pub cell_zone_offsets: Vec<u32>,
+    /// Packed zone entries per cell: `zi | 0x8000` = strictly interior (O(1) hit),
+    /// `zi` (without `0x8000`) = boundary cell (run exact `point_in_polygon`).
+    pub cell_zone_entries: Vec<u16>,
+}
+
+fn segment_hits_box(a: crate::model::Vec2, b: crate::model::Vec2, x0: f32, x1: f32, y0: f32, y1: f32) -> bool {
+    if a.x.max(b.x) < x0 || a.x.min(b.x) > x1 || a.y.max(b.y) < y0 || a.y.min(b.y) > y1 {
+        return false;
+    }
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    let mut clip = |p: f32, q: f32| -> bool {
+        if p.abs() < 1e-8 {
+            return q >= 0.0;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            if r > t1 {
+                return false;
+            }
+            if r > t0 {
+                t0 = r;
+            }
+        } else {
+            if r < t0 {
+                return false;
+            }
+            if r < t1 {
+                t1 = r;
+            }
+        }
+        true
+    };
+    clip(-dx, a.x - x0) && clip(dx, x1 - a.x) && clip(-dy, a.y - y0) && clip(dy, y1 - a.y)
+}
+
+fn poly_edges_hit_cell(poly: &[crate::model::Vec2], c: usize, r: usize) -> bool {
+    let x0 = c as f32 - 0.01;
+    let x1 = c as f32 + 1.01;
+    let y0 = r as f32 - 0.01;
+    let y1 = r as f32 + 1.01;
+    let n = poly.len();
+    for i in 0..n {
+        if segment_hits_box(poly[i], poly[(i + 1) % n], x0, x1, y0, y1) {
+            return true;
+        }
+    }
+    false
+}
+
+impl CachedVenue {
+    pub fn build(eng: &SimEngine, version: u64) -> Self {
+        let venue = build_venue(eng, version);
+        let width = venue.width;
+        let height = venue.height;
+        let total_cells = width * height;
+        let mut per_cell: Vec<Vec<u16>> = vec![Vec::new(); total_cells];
+        let mut zones = Vec::with_capacity(venue.zones.len());
+
+        for (zi, zd) in venue.zones.iter().enumerate() {
+            let poly_vec2: Vec<crate::model::Vec2> = zd
+                .polygon
+                .iter()
+                .map(|p| crate::model::Vec2::new(p[0], p[1]))
+                .collect();
+
+            let mut min_x = width as f32;
+            let mut max_x = 0.0f32;
+            let mut min_y = height as f32;
+            let mut max_y = 0.0f32;
+            for p in &zd.polygon {
+                min_x = min_x.min(p[0]);
+                max_x = max_x.max(p[0]);
+                min_y = min_y.min(p[1]);
+                max_y = max_y.max(p[1]);
+            }
+            let center = zd
+                .label_pos
+                .unwrap_or([(min_x + max_x) * 0.5, (min_y + max_y) * 0.5]);
+
+            let mut cells = Vec::new();
+            if width > 0 && height > 0 && !poly_vec2.is_empty() && zi < 0x7FFF {
+                let c0 = (min_x.floor().max(0.0) as usize).min(width - 1);
+                let c1 = (max_x.ceil().max(0.0) as usize).min(width - 1);
+                let r0 = (min_y.floor().max(0.0) as usize).min(height - 1);
+                let r1 = (max_y.ceil().max(0.0) as usize).min(height - 1);
+                for r in r0..=r1 {
+                    for c in c0..=c1 {
+                        let idx = r * width + c;
+                        let center_in = point_in_polygon(c as f32 + 0.5, r as f32 + 0.5, &poly_vec2);
+                        if center_in {
+                            cells.push(idx as u32);
+                        }
+                        if poly_edges_hit_cell(&poly_vec2, c, r) {
+                            per_cell[idx].push(zi as u16);
+                        } else if center_in {
+                            per_cell[idx].push((zi as u16) | 0x8000);
+                        }
+                    }
+                }
+            }
+
+            zones.push(CachedZone {
+                poly_vec2,
+                center,
+                cells,
+            });
+        }
+
+        let total_entries: usize = per_cell.iter().map(|v| v.len()).sum();
+        let mut cell_zone_offsets = Vec::with_capacity(total_cells + 1);
+        let mut cell_zone_entries = Vec::with_capacity(total_entries);
+        cell_zone_offsets.push(0);
+        for list in per_cell {
+            cell_zone_entries.extend_from_slice(&list);
+            cell_zone_offsets.push(cell_zone_entries.len() as u32);
+        }
+
+        Self {
+            version,
+            width,
+            height,
+            venue,
+            zones,
+            cell_zone_offsets,
+            cell_zone_entries,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct LiveHistory {
     pub frames: VecDeque<LiveSnapshot>,
     pub last_sample_t: f32,
+    pub cached_venue: Option<Arc<CachedVenue>>,
 }
 
 impl LiveHistory {
@@ -224,12 +374,27 @@ impl LiveHistory {
         Self {
             frames: VecDeque::with_capacity(MAX_HISTORY_FRAMES),
             last_sample_t: -10.0,
+            cached_venue: None,
         }
     }
 
     pub fn clear(&mut self) {
         self.frames.clear();
         self.last_sample_t = -10.0;
+        self.cached_venue = None;
+    }
+
+    pub fn venue_cached(&mut self, eng: &SimEngine, version: u64) -> Arc<CachedVenue> {
+        let w = eng.nav_grid.cols;
+        let h = eng.nav_grid.rows;
+        if let Some(cv) = &self.cached_venue {
+            if cv.version == version && cv.width == w && cv.height == h {
+                return Arc::clone(cv);
+            }
+        }
+        let built = Arc::new(CachedVenue::build(eng, version));
+        self.cached_venue = Some(Arc::clone(&built));
+        built
     }
 
     pub fn maybe_record(&mut self, eng: &SimEngine, version: u64) {
@@ -238,7 +403,8 @@ impl LiveHistory {
         if !should_record {
             return;
         }
-        let snap = capture_snapshot(eng, version, self.frames.back());
+        let cv = self.venue_cached(eng, version);
+        let snap = capture_snapshot_cached(eng, &cv, self.frames.back());
         self.last_sample_t = eng.sim_time_sec;
         if let Some(last) = self.frames.back_mut() {
             if (last.t - snap.t).abs() < 0.01 {
@@ -564,29 +730,38 @@ pub fn build_venue(eng: &SimEngine, version: u64) -> VenueDto {
 }
 
 /// Build a mass-conserving smooth `ppl/m²` density grid aligned 1:1 with `eng.nav_grid`.
-fn build_density_grid(eng: &SimEngine) -> (Vec<f32>, f32) {
+/// Uses sparse active-cell lists so empty open grounds cost zero kernel or hotspot work.
+fn build_density_grid(eng: &SimEngine) -> (Vec<f32>, f32, Option<(usize, usize, f32)>) {
     let g = &eng.nav_grid;
     let w = g.cols;
     let h = g.rows;
     let n = w * h;
-    let cell_area = (g.cell_size * g.cell_size).max(0.25);
+    if n == 0 {
+        return (Vec::new(), 0.0, None);
+    }
+    let inv_cs = 1.0 / g.cell_size;
+    let inv_area = 1.0 / (g.cell_size * g.cell_size).max(0.25);
 
     let mut raw = vec![0.0f32; n];
+    let mut occupied = Vec::with_capacity(eng.agents.len().min(n));
+    let max_c = (w - 1) as f32;
+    let max_r = (h - 1) as f32;
     for agent in &eng.agents {
         if agent.exited {
             continue;
         }
-        let c = ((agent.pos.x - g.origin_x) / g.cell_size)
-            .floor()
-            .clamp(0.0, (w - 1) as f32) as usize;
-        let r = ((agent.pos.y - g.origin_y) / g.cell_size)
-            .floor()
-            .clamp(0.0, (h - 1) as f32) as usize;
-        raw[r * w + c] += 1.0 / cell_area;
+        let c = ((agent.pos.x - g.origin_x) * inv_cs).floor().clamp(0.0, max_c) as usize;
+        let r = ((agent.pos.y - g.origin_y) * inv_cs).floor().clamp(0.0, max_r) as usize;
+        let idx = r * w + c;
+        if raw[idx] == 0.0 {
+            occupied.push(idx);
+        }
+        raw[idx] += inv_area;
     }
 
-    // Light 3x3 walkable-aware smoothing kernel that preserves total crowd mass
+    // Light 3x3 walkable-aware smoothing kernel scattered only from occupied cells
     let mut smooth = vec![0.0f32; n];
+    let mut touched_smooth = Vec::with_capacity((occupied.len() * 6).min(n));
     const KERNEL: [(isize, isize, f32); 9] = [
         (0, 0, 0.40),
         (-1, 0, 0.10),
@@ -599,47 +774,56 @@ fn build_density_grid(eng: &SimEngine) -> (Vec<f32>, f32) {
         (1, 1, 0.05),
     ];
 
-    for r in 0..h {
-        for c in 0..w {
-            let val = raw[r * w + c];
-            if val <= 0.0 {
-                continue;
-            }
-            let mut weight_sum = 0.0f32;
-            for &(dc, dr, kw) in &KERNEL {
-                let nc = c as isize + dc;
-                let nr = r as isize + dr;
-                if nc >= 0 && nc < w as isize && nr >= 0 && nr < h as isize {
-                    let nidx = nr as usize * w + nc as usize;
-                    if !g.blocked[nidx] || (dc == 0 && dr == 0) {
-                        weight_sum += kw;
-                    }
+    for &idx in &occupied {
+        let val = raw[idx];
+        let c = idx % w;
+        let r = idx / w;
+        let mut weight_sum = 0.0f32;
+        for &(dc, dr, kw) in &KERNEL {
+            let nc = c as isize + dc;
+            let nr = r as isize + dr;
+            if nc >= 0 && nc < w as isize && nr >= 0 && nr < h as isize {
+                let nidx = nr as usize * w + nc as usize;
+                if !g.blocked[nidx] || (dc == 0 && dr == 0) {
+                    weight_sum += kw;
                 }
             }
-            if weight_sum <= 0.0 {
-                smooth[r * w + c] += val;
-                continue;
+        }
+        if weight_sum <= 0.0 {
+            if smooth[idx] == 0.0 {
+                touched_smooth.push(idx);
             }
-            for &(dc, dr, kw) in &KERNEL {
-                let nc = c as isize + dc;
-                let nr = r as isize + dr;
-                if nc >= 0 && nc < w as isize && nr >= 0 && nr < h as isize {
-                    let nidx = nr as usize * w + nc as usize;
-                    if !g.blocked[nidx] || (dc == 0 && dr == 0) {
-                        smooth[nidx] += val * (kw / weight_sum);
+            smooth[idx] += val;
+            continue;
+        }
+        let scale = val / weight_sum;
+        for &(dc, dr, kw) in &KERNEL {
+            let nc = c as isize + dc;
+            let nr = r as isize + dr;
+            if nc >= 0 && nc < w as isize && nr >= 0 && nr < h as isize {
+                let nidx = nr as usize * w + nc as usize;
+                if !g.blocked[nidx] || (dc == 0 && dr == 0) {
+                    if smooth[nidx] == 0.0 {
+                        touched_smooth.push(nidx);
                     }
+                    smooth[nidx] += scale * kw;
                 }
             }
         }
     }
 
     let mut peak = 0.0f32;
-    for &d in &smooth {
+    let mut best_hotspot: Option<(usize, usize, f32)> = None;
+    for &idx in &touched_smooth {
+        let d = smooth[idx];
         if d > peak {
             peak = d;
         }
+        if d >= HIGH_DENSITY_PPM2 && best_hotspot.map(|b| d > b.2).unwrap_or(true) {
+            best_hotspot = Some((idx % w, idx / w, d));
+        }
     }
-    (smooth, peak)
+    (smooth, peak, best_hotspot)
 }
 
 fn classify_level(ppm2: f32) -> &'static str {
@@ -659,95 +843,106 @@ pub fn capture_snapshot(
     version: u64,
     prev: Option<&LiveSnapshot>,
 ) -> LiveSnapshot {
-    let venue = build_venue(eng, version);
-    let (density, grid_peak) = build_density_grid(eng);
+    let cv = CachedVenue::build(eng, version);
+    capture_snapshot_cached(eng, &cv, prev)
+}
+
+pub fn capture_snapshot_cached(
+    eng: &SimEngine,
+    cv: &CachedVenue,
+    prev: Option<&LiveSnapshot>,
+) -> LiveSnapshot {
+    let venue = &cv.venue;
+    let (density, grid_peak, best_hotspot) = build_density_grid(eng);
     let peak_ppm2 = grid_peak.max(eng.peak_density);
-    let total_attendance = eng.agents.iter().filter(|a| !a.exited).count();
     let t = eng.sim_time_sec.round() as f64;
 
-    let prev_zone_map: HashMap<&str, &ZoneMetricsDto> = prev
-        .map(|p| p.zones.iter().map(|z| (z.zone_id.as_str(), z)).collect())
-        .unwrap_or_default();
+    let nz = venue.zones.len();
+    let mut zone_counts = vec![0usize; nz];
+    let mut zone_inflow = vec![0.0f32; nz];
+    let mut zone_outflow = vec![0.0f32; nz];
 
-    let mut zones_metrics = Vec::with_capacity(venue.zones.len());
-    let mut alerts = Vec::new();
+    // Single O(N) pass over agents using CSR cell-zone acceleration!
+    let mut total_attendance = 0usize;
+    let g = &eng.nav_grid;
+    let inv_cs = 1.0 / g.cell_size;
+    let max_gx = (g.cols.saturating_sub(1)) as f32;
+    let max_gy = (g.rows.saturating_sub(1)) as f32;
+    let w = venue.width;
+    let h = venue.height;
 
-    for zd in &venue.zones {
-        let poly_vec2: Vec<crate::model::Vec2> = zd
-            .polygon
-            .iter()
-            .map(|p| crate::model::Vec2::new(p[0], p[1]))
-            .collect();
-
-        // Bounding box in grid cells
-        let mut min_x = venue.width as f32;
-        let mut max_x = 0.0f32;
-        let mut min_y = venue.height as f32;
-        let mut max_y = 0.0f32;
-        for p in &zd.polygon {
-            min_x = min_x.min(p[0]);
-            max_x = max_x.max(p[0]);
-            min_y = min_y.min(p[1]);
-            max_y = max_y.max(p[1]);
-        }
-
-        // Count agents inside polygon & estimate inflow/outflow
-        let [cx, cy] = zd
-            .label_pos
-            .unwrap_or([(min_x + max_x) * 0.5, (min_y + max_y) * 0.5]);
-        let mut count = 0usize;
-        let mut inflow = 0.0f32;
-        let mut outflow = 0.0f32;
+    if w > 0 && h > 0 && cv.cell_zone_offsets.len() == w * h + 1 {
         for a in &eng.agents {
             if a.exited {
                 continue;
             }
-            let [gx, gy] = world_to_grid(eng, a.pos.x, a.pos.y);
-            if gx < min_x || gx > max_x || gy < min_y || gy > max_y {
-                continue;
-            }
-            if point_in_polygon(gx, gy, &poly_vec2) {
-                count += 1;
-                let dx = cx - gx;
-                let dy = cy - gy;
-                let dot = dx * a.vel.x + dy * a.vel.y;
-                if dot > 0.15 {
-                    inflow += 1.0;
-                } else if dot < -0.15 {
-                    outflow += 1.0;
-                }
-            }
-        }
-
-        // Local peak density inside polygon
-        let c0 = (min_x.floor().max(0.0) as usize).min(venue.width.saturating_sub(1));
-        let c1 = (max_x.ceil().max(0.0) as usize).min(venue.width.saturating_sub(1));
-        let r0 = (min_y.floor().max(0.0) as usize).min(venue.height.saturating_sub(1));
-        let r1 = (max_y.ceil().max(0.0) as usize).min(venue.height.saturating_sub(1));
-        let mut local_peak = 0.0f32;
-        for r in r0..=r1 {
-            for c in c0..=c1 {
-                if point_in_polygon(c as f32 + 0.5, r as f32 + 0.5, &poly_vec2) {
-                    let d = density[r * venue.width + c];
-                    if d > local_peak {
-                        local_peak = d;
+            total_attendance += 1;
+            let gx = ((a.pos.x - g.origin_x) * inv_cs).clamp(0.0, max_gx);
+            let gy = ((a.pos.y - g.origin_y) * inv_cs).clamp(0.0, max_gy);
+            let c = (gx.floor() as usize).min(w - 1);
+            let r = (gy.floor() as usize).min(h - 1);
+            let cell_idx = r * w + c;
+            let start = cv.cell_zone_offsets[cell_idx] as usize;
+            let end = cv.cell_zone_offsets[cell_idx + 1] as usize;
+            for &entry in &cv.cell_zone_entries[start..end] {
+                let zi = (entry & 0x7FFF) as usize;
+                let inside = if (entry & 0x8000) != 0 {
+                    true
+                } else {
+                    point_in_polygon(gx, gy, &cv.zones[zi].poly_vec2)
+                };
+                if inside {
+                    zone_counts[zi] += 1;
+                    let [cx, cy] = cv.zones[zi].center;
+                    let dot = (cx - gx) * a.vel.x + (cy - gy) * a.vel.y;
+                    if dot > 0.15 {
+                        zone_inflow[zi] += 1.0;
+                    } else if dot < -0.15 {
+                        zone_outflow[zi] += 1.0;
                     }
                 }
             }
         }
+    } else {
+        total_attendance = eng.agents.iter().filter(|a| !a.exited).count();
+    }
+
+    let dt_min = prev
+        .map(|p| ((t - p.t).max(0.0) as f32) / 60.0)
+        .unwrap_or(1.0 / 60.0);
+
+    let mut zones_metrics = Vec::with_capacity(nz);
+    let mut alerts = Vec::new();
+
+    for (zi, zd) in venue.zones.iter().enumerate() {
+        let cz = &cv.zones[zi];
+        let [cx, cy] = cz.center;
+        let count = zone_counts[zi];
+        let inflow = zone_inflow[zi];
+        let outflow = zone_outflow[zi];
+
+        // O(zone_cells) local peak lookup using precomputed rasterized polygon cells
+        let mut local_peak = 0.0f32;
+        for &cell_idx in &cz.cells {
+            let d = density[cell_idx as usize];
+            if d > local_peak {
+                local_peak = d;
+            }
+        }
 
         let avg_ppm2 = count as f32 / zd.area_m2.max(20.0);
-        // Blend average and localized peak so localized crush pockets surface cleanly
         let ppm2 = avg_ppm2.max(local_peak * 0.85);
         let level = classify_level(ppm2);
 
-        let prev_dwell = prev_zone_map
-            .get(zd.id.as_str())
+        let prev_dwell = prev
+            .and_then(|p| {
+                p.zones
+                    .get(zi)
+                    .filter(|z| z.zone_id == zd.id)
+                    .or_else(|| p.zones.iter().find(|z| z.zone_id == zd.id))
+            })
             .map(|z| z.dwell_person_min)
             .unwrap_or(0.0);
-        let dt_min = prev
-            .map(|p| ((t - p.t).max(0.0) as f32) / 60.0)
-            .unwrap_or(1.0 / 60.0);
         let dwell_person_min = prev_dwell + count as f32 * dt_min;
 
         let net_flow_ratio = if count > 0 {
@@ -816,18 +1011,6 @@ pub fn capture_snapshot(
         }
     }
 
-    // Also detect non-zone corridor/bottleneck crush hotspots (e.g. fence choke points!)
-    let mut best_hotspot: Option<(usize, usize, f32)> = None;
-    for r in 0..venue.height {
-        for c in 0..venue.width {
-            let d = density[r * venue.width + c];
-            if d >= HIGH_DENSITY_PPM2 {
-                if best_hotspot.map(|b| d > b.2).unwrap_or(true) {
-                    best_hotspot = Some((c, r, d));
-                }
-            }
-        }
-    }
     if let Some((hc, hr, hd)) = best_hotspot {
         let already_covered = alerts.iter().any(|a| {
             a.focus
@@ -1233,19 +1416,32 @@ pub struct AdsQuery {
 /// Ensure at least one snapshot exists in history (for paused t=0 state) and get nearest.
 fn get_or_capture_snapshot(state: &AppState, requested_t: Option<f64>) -> LiveSnapshot {
     let version = state.venue_version();
-    let hist = state.live_history.lock().unwrap();
-    if let Some(snap) = hist.nearest(requested_t) {
-        return snap.clone();
+    {
+        let hist = state.live_history.lock().unwrap();
+        if let Some(snap) = hist.nearest(requested_t) {
+            return snap.clone();
+        }
     }
-    drop(hist);
     let eng = state.engine.lock().unwrap();
-    capture_snapshot(&eng, version, None)
+    let mut hist = state.live_history.lock().unwrap();
+    let cv = hist.venue_cached(&eng, version);
+    capture_snapshot_cached(&eng, &cv, None)
 }
 
 pub async fn get_venue(State(state): State<AppState>) -> Json<VenueDto> {
     let version = state.venue_version();
+    {
+        let hist = state.live_history.lock().unwrap();
+        if let Some(cv) = &hist.cached_venue {
+            if cv.version == version {
+                return Json(cv.venue.clone());
+            }
+        }
+    }
     let eng = state.engine.lock().unwrap();
-    Json(build_venue(&eng, version))
+    let mut hist = state.live_history.lock().unwrap();
+    let cv = hist.venue_cached(&eng, version);
+    Json(cv.venue.clone())
 }
 
 pub async fn get_timeline(State(state): State<AppState>) -> Json<Vec<f64>> {
@@ -1298,6 +1494,85 @@ pub async fn get_density(
         units: "ppm2",
         data: snap.density,
     })
+}
+
+/// Crowd forecast: runs parallel off-thread peak-evening rollouts of both Normal mode
+/// and Exploration mode on the current layout and returns their per-cell median density.
+pub async fn get_density_predict_median(
+    State(state): State<AppState>,
+) -> Json<DensityResponseDto> {
+    let (base_layout, base_t) = {
+        let eng = state.engine.lock().unwrap();
+        (eng.layout.clone(), eng.sim_time_sec)
+    };
+
+    let result = tokio::task::spawn_blocking(move || {
+        let target_crowd = base_layout.config.target_crowd_size.clamp(1200, 1800);
+
+        let mut normal_layout = base_layout.clone();
+        normal_layout.config.exploration_mode = false;
+        normal_layout.config.target_crowd_size = target_crowd;
+
+        let mut explore_layout = base_layout;
+        explore_layout.config.exploration_mode = true;
+        explore_layout.config.target_crowd_size = target_crowd;
+
+        let dt = 0.35f32;
+        let steps = 440usize; // ~154s simulated time so crowds fill stages, corridors & attractions
+        let peak_start_sec = 2160.0f32; // 21:00 evening peak ramp (high arrival curve & attendance)
+
+        let ((dens_n, w_n, h_n), (dens_e, _, _)) = std::thread::scope(|s| {
+            let h_normal = s.spawn(|| {
+                let mut eng = SimEngine::with_seed(normal_layout, 1337);
+                eng.sim_time_sec = peak_start_sec;
+                for _ in 0..steps {
+                    eng.step(dt);
+                }
+                let (dens, _, _) = build_density_grid(&eng);
+                (dens, eng.nav_grid.cols, eng.nav_grid.rows)
+            });
+
+            let h_explore = s.spawn(|| {
+                let mut eng = SimEngine::with_seed(explore_layout, 1337);
+                eng.sim_time_sec = peak_start_sec;
+                for _ in 0..steps {
+                    eng.step(dt);
+                }
+                let (dens, _, _) = build_density_grid(&eng);
+                (dens, eng.nav_grid.cols, eng.nav_grid.rows)
+            });
+
+            (h_normal.join().unwrap(), h_explore.join().unwrap())
+        });
+
+        let len = dens_n.len().min(dens_e.len());
+        let mut median = Vec::with_capacity(len);
+        for i in 0..len {
+            median.push((dens_n[i] + dens_e[i]) * 0.5);
+        }
+        DensityResponseDto {
+            t: base_t as f64,
+            width: w_n,
+            height: h_n,
+            units: "ppm2",
+            data: median,
+        }
+    })
+    .await;
+
+    match result {
+        Ok(dto) => Json(dto),
+        Err(_) => {
+            let snap = get_or_capture_snapshot(&state, None);
+            Json(DensityResponseDto {
+                t: snap.t,
+                width: snap.width,
+                height: snap.height,
+                units: "ppm2",
+                data: snap.density,
+            })
+        }
+    }
 }
 
 pub async fn get_zones(
@@ -1382,9 +1657,22 @@ pub async fn get_ads(
 ) -> Json<Vec<AdZoneMetricsDto>> {
     let version = state.venue_version();
     let venue = {
+        let hist = state.live_history.lock().unwrap();
+        if let Some(cv) = &hist.cached_venue {
+            if cv.version == version {
+                Some(cv.venue.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    }
+    .unwrap_or_else(|| {
         let eng = state.engine.lock().unwrap();
-        build_venue(&eng, version)
-    };
+        let mut hist = state.live_history.lock().unwrap();
+        hist.venue_cached(&eng, version).venue.clone()
+    });
 
     let snapshots: Vec<LiveSnapshot> = {
         let hist = state.live_history.lock().unwrap();

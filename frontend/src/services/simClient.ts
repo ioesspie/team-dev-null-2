@@ -21,6 +21,9 @@ export class SimClient {
   private layoutSyncListeners = new Set<LayoutSyncListener>();
   private statusListeners = new Set<StatusListener>();
   public latestFrame: SimFrame | null = null;
+  public prevFrame: SimFrame | null = null;
+  public frameTimestamp = 0;
+  public frameIntervalMs = 33.3;
 
   connect() {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
@@ -49,7 +52,16 @@ export class SimClient {
       if (ev.data instanceof ArrayBuffer) {
         const frame = decodeBinaryFrame(ev.data);
         if (frame) {
+          const now = performance.now();
+          if (this.frameTimestamp > 0) {
+            const dt = now - this.frameTimestamp;
+            if (dt >= 10 && dt <= 120) {
+              this.frameIntervalMs = this.frameIntervalMs * 0.7 + dt * 0.3;
+            }
+          }
+          this.prevFrame = this.latestFrame;
           this.latestFrame = frame;
+          this.frameTimestamp = now;
           this.frameListeners.forEach((cb) => cb(frame));
         }
       } else if (typeof ev.data === 'string') {

@@ -36,8 +36,9 @@ async fn main() {
         .allow_methods(Any)
         .allow_headers(Any);
 
-    let auto_open = args.iter().any(|a| a == "--open") || is_macos_app_bundle();
     let web_root = resolve_web_root();
+    let auto_open = !args.iter().any(|a| a == "--no-open")
+        && (args.iter().any(|a| a == "--open") || is_macos_app_bundle() || web_root.is_some());
 
     let mut app = Router::new()
         .route("/api/health", get(health))
@@ -51,6 +52,7 @@ async fn main() {
         .route("/timeline", get(live_api::get_timeline))
         .route("/timeline/summary", get(live_api::get_timeline_summary))
         .route("/density", get(live_api::get_density))
+        .route("/density/predict-median", get(live_api::get_density_predict_median))
         .route("/zones", get(live_api::get_zones))
         .route("/alerts", get(live_api::get_alerts))
         .route("/incident", post(live_api::post_incident))
@@ -87,7 +89,21 @@ async fn main() {
     println!("  MCP HTTP:      http://localhost:3001/mcp");
     println!("  Photo Import:  http://localhost:3001/api/import-photo");
 
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(err) => {
+            eprintln!("Port 3001 is already in use ({err}). Opening existing Tidewatch Studio...");
+            if auto_open {
+                open_browser("http://localhost:3001/");
+            }
+            return;
+        }
+    };
+
+    if web_root.is_some() {
+        maybe_spawn_statistics_server();
+    }
+
     if auto_open {
         let url = "http://localhost:3001/";
         tokio::spawn(async move {
@@ -96,6 +112,77 @@ async fn main() {
         });
     }
     axum::serve(listener, app).await.unwrap();
+}
+
+fn resolve_statistics_root() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let direct = dir.join("statistics");
+            if direct.is_dir() {
+                return Some(direct);
+            }
+            let mac_res = dir.join("../Resources/statistics");
+            if mac_res.is_dir() {
+                return Some(mac_res);
+            }
+        }
+    }
+    None
+}
+
+fn maybe_spawn_statistics_server() {
+    let Some(stats_dir) = resolve_statistics_root() else {
+        return;
+    };
+    if std::net::TcpStream::connect("127.0.0.1:8000").is_ok() {
+        return;
+    }
+    std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        let venv_py = stats_dir.join(".venv").join("Scripts").join("python.exe");
+        #[cfg(not(target_os = "windows"))]
+        let venv_py = stats_dir.join(".venv").join("bin").join("python");
+
+        if !venv_py.is_file() {
+            let candidates: &[&str] = if cfg!(target_os = "windows") {
+                &["python", "py"]
+            } else {
+                &["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3", "python3"]
+            };
+            for py in candidates {
+                let ok = std::process::Command::new(py)
+                    .args(["-m", "venv", ".venv"])
+                    .current_dir(&stats_dir)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok && venv_py.is_file() {
+                    let _ = std::process::Command::new(&venv_py)
+                        .args(["-m", "pip", "install", "-q", "-r", "requirements.txt"])
+                        .current_dir(&stats_dir)
+                        .status();
+                    break;
+                }
+            }
+        }
+
+        if venv_py.is_file() {
+            let _ = std::process::Command::new(&venv_py)
+                .args([
+                    "-m",
+                    "uvicorn",
+                    "backend.main:app",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    "8000",
+                ])
+                .current_dir(&stats_dir)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    });
 }
 
 fn is_macos_app_bundle() -> bool {

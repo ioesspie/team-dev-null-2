@@ -196,6 +196,20 @@ def create_live_compat_router(
     def _active_layout(year: VenueYear = "2026") -> VenueLayout:
         return state.layout if state.layout is not None else load_or_init_layout(year)
 
+    @router.get("/api/layout")
+    async def proxy_active_layout() -> dict:
+        """Proxy the active Builder layout JSON from the Rust simulator (:3001/api/layout)."""
+        try:
+            async with httpx.AsyncClient(timeout=4.0) as client:
+                r = await client.get(f"{rust_sim_url}/api/layout")
+                r.raise_for_status()
+                return r.json()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Could not fetch layout from simulator at {rust_sim_url}: {exc}",
+            )
+
     @router.post("/api/live/layout")
     def sync_live_layout(layout: dict[str, Any]) -> dict:
         """Accept a Tidewatch Builder FestivalLayout and set it as the active live venue."""
@@ -286,16 +300,25 @@ def create_live_compat_router(
 
     @router.post("/api/live/sync-sim")
     async def sync_from_rust_sim(year: VenueYear = Query(default="2026")) -> dict:
-        """Pull the current density grid from the Rust simulator (:3001/density) into Live Mode."""
+        """Predict crowd density as the median of Normal + Exploration modes from the simulator."""
+        sim_layout_raw: Optional[dict[str, Any]] = None
         try:
-            async with httpx.AsyncClient(timeout=2.5) as client:
-                r = await client.get(f"{rust_sim_url}/density")
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                r = await client.get(f"{rust_sim_url}/density/predict-median")
+                if r.status_code == 404:
+                    r = await client.get(f"{rust_sim_url}/density")
                 r.raise_for_status()
                 payload = r.json()
+                try:
+                    lr = await client.get(f"{rust_sim_url}/api/layout", timeout=4.0)
+                    if lr.status_code == 200:
+                        sim_layout_raw = lr.json()
+                except Exception:
+                    sim_layout_raw = None
         except Exception as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Could not reach Rust simulator at {rust_sim_url}/density: {exc}",
+                detail=f"Could not reach simulator at {rust_sim_url}: {exc}",
             )
 
         w = int(payload.get("width", 0))
@@ -308,6 +331,12 @@ def create_live_compat_router(
         units = str(payload.get("units", "people_per_cell"))
         ppm2 = arr if units == "ppm2" else (arr / LIVE_CELL_AREA_M2)
         live_grid = (_resize_2d(ppm2, LIVE_GRID_H, LIVE_GRID_W) * LIVE_CELL_AREA_M2).astype("<f4")
+
+        if sim_layout_raw and isinstance(sim_layout_raw.get("stages"), list):
+            try:
+                state.layout = tidewatch_layout_to_venue(sim_layout_raw)
+            except Exception:
+                pass
 
         layout = _active_layout(year)
         next_tick = state.tick + 1

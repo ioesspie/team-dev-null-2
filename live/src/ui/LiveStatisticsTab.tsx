@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Cpu,
   Film,
   Image as ImageIcon,
   Pause,
   Play,
-  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   Upload,
 } from 'lucide-react';
 import { useLiveStore } from '../state/useLiveStore';
@@ -77,43 +76,36 @@ const LEVEL_BADGE: Record<SafetyLevel, string> = {
 };
 
 export function LiveStatisticsTab({ tick }: { tick: number }) {
-  const venue = useLiveStore((s) => s.venue);
-  const selectedCameraId = useLiveStore((s) => s.selectedCameraId);
   const setDataMode = useLiveStore((s) => s.setDataMode);
+  const pollLiveTick = useLiveStore((s) => s.pollLiveTick);
+  const setLiveFollowLatest = useLiveStore((s) => s.setLiveFollowLatest);
   const dataMode = useLiveStore((s) => s.dataMode);
 
   const [data, setData] = useState<LiveStatsPayload | null>(null);
   const [copilot, setCopilot] = useState<CopilotResponse | null>(null);
-  const [loading, setLoading] = useState(false);
   const [copilotLoading, setCopilotLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Video / Image ONNX Live Feed state
+  // Video / Image Live Feed state
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [mediaKind, setMediaKind] = useState<'image' | 'video' | null>(null);
-  const [targetScope, setTargetScope] = useState<'full' | 'camera'>('full');
   const [streamingVideo, setStreamingVideo] = useState(false);
   const [ingestBusy, setIngestBusy] = useState(false);
   const [ingestStatus, setIngestStatus] = useState<string | null>(null);
 
-  const selectedCam =
-    venue.cameras.find((c) => c.id === selectedCameraId) ?? venue.cameras[0];
-
-  const fetchStats = useCallback(async () => {
-    setLoading(true);
+  const fetchStats = useCallback(async (overrideTick?: number) => {
     setError(null);
     try {
-      const clampedTick = Math.max(0, Math.min(1000, Math.floor(tick)));
+      const targetTick = overrideTick ?? tick;
+      const clampedTick = Math.max(0, Math.min(1000, Math.floor(targetTick)));
       const res = await fetch(`${STATS_BASE_URL}/api/live/stats?year=2026&tick=${clampedTick}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setData(await res.json());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Statistics API unavailable');
-    } finally {
-      setLoading(false);
+      setError(err instanceof Error ? err.message : 'Safety analytics unavailable');
     }
   }, [tick]);
 
@@ -128,16 +120,12 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
     };
   }, [mediaUrl]);
 
-  const sendBlobToOnnx = useCallback(
+  const sendBlobToVision = useCallback(
     async (blob: Blob, filename = 'frame.jpg') => {
       setIngestBusy(true);
       try {
         const form = new FormData();
         form.append('image', blob, filename);
-        if (targetScope === 'camera' && selectedCam) {
-          form.append('bbox', selectedCam.bbox.join(','));
-          form.append('camera_id', selectedCam.id);
-        }
         const res = await fetch(`${STATS_BASE_URL}/api/live/ingest-frame`, {
           method: 'POST',
           body: form,
@@ -145,19 +133,22 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
         if (!res.ok) throw new Error(`Ingest HTTP ${res.status}`);
         const out = await res.json();
         setIngestStatus(
-          `ONNX tick #${out.tick} · ${out.density?.summary?.total_attendance?.toLocaleString() ?? 0} ppl · peak ${out.density?.summary?.peak_density_ppl_m2 ?? 0} p/m²`,
+          `${out.density?.summary?.total_attendance?.toLocaleString() ?? 0} ppl · peak ${out.density?.summary?.peak_density_ppl_m2 ?? 0} p/m²`,
         );
         if (dataMode !== 'live') {
-          setDataMode('live');
+          await setDataMode('live');
+        } else {
+          setLiveFollowLatest(true);
+          await pollLiveTick();
         }
-        await fetchStats();
+        await fetchStats(typeof out.tick === 'number' ? out.tick : undefined);
       } catch (err) {
-        setIngestStatus(err instanceof Error ? err.message : 'Frame ingest failed');
+        setIngestStatus(err instanceof Error ? err.message : 'Frame analysis failed');
       } finally {
         setIngestBusy(false);
       }
     },
-    [targetScope, selectedCam, dataMode, setDataMode, fetchStats],
+    [dataMode, setDataMode, setLiveFollowLatest, pollLiveTick, fetchStats],
   );
 
   // Capture & send 1 frame per second while video is streaming
@@ -174,14 +165,14 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       canvas.toBlob(
         (blob) => {
-          if (blob) void sendBlobToOnnx(blob, 'video-frame.jpg');
+          if (blob) void sendBlobToVision(blob, 'video-frame.jpg');
         },
         'image/jpeg',
         0.82,
       );
     }, 1100);
     return () => window.clearInterval(id);
-  }, [streamingVideo, mediaKind, sendBlobToOnnx]);
+  }, [streamingVideo, mediaKind, sendBlobToVision]);
 
   const handleFileChange = (file: File | undefined) => {
     if (!file) return;
@@ -191,16 +182,17 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
     if (file.type.startsWith('video/')) {
       setMediaKind('video');
       setStreamingVideo(true);
-      setIngestStatus('Video loaded — streaming frames to ONNX…');
+      setIngestStatus('Video loaded — analyzing frames…');
     } else {
       setMediaKind('image');
       setStreamingVideo(false);
-      void sendBlobToOnnx(file, file.name);
+      void sendBlobToVision(file, file.name);
     }
   };
 
-  const handleSyncRustSim = async () => {
+  const handlePredictCrowd = async () => {
     setIngestBusy(true);
+    setIngestStatus('Computing crowd forecast…');
     try {
       const res = await fetch(`${STATS_BASE_URL}/api/live/sync-sim`, { method: 'POST' });
       if (!res.ok) {
@@ -209,14 +201,17 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
       }
       const out = await res.json();
       setIngestStatus(
-        `Synced Rust Sim · ${out.summary?.total_attendance?.toLocaleString() ?? 0} ppl · peak ${out.summary?.peak_density_ppl_m2 ?? 0} p/m²`,
+        `Forecast (Normal + Explore median) · ${out.summary?.total_attendance?.toLocaleString() ?? 0} ppl · peak ${out.summary?.peak_density_ppl_m2 ?? 0} p/m²`,
       );
-      if (dataMode !== 'live') setDataMode('live');
-      await fetchStats();
+      if (dataMode !== 'live') {
+        await setDataMode('live');
+      } else {
+        setLiveFollowLatest(true);
+        await pollLiveTick();
+      }
+      await fetchStats(typeof out.tick === 'number' ? out.tick : undefined);
     } catch (err) {
-      setIngestStatus(
-        err instanceof Error ? err.message : 'Rust sim (:3001) not reachable',
-      );
+      setIngestStatus(err instanceof Error ? err.message : 'Forecast unavailable');
     } finally {
       setIngestBusy(false);
     }
@@ -225,7 +220,7 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
   const handleResetLive = async () => {
     setStreamingVideo(false);
     await fetch(`${STATS_BASE_URL}/api/live/reset`, { method: 'POST' }).catch(() => {});
-    setIngestStatus('Reset to seeded venue ticks');
+    setIngestStatus(null);
     await fetchStats();
   };
 
@@ -253,38 +248,11 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
 
   return (
     <div className="space-y-3">
-      {/* Live Video / Image ONNX Feed Ingest */}
+      {/* Live Video / Image Camera Feed */}
       <div className="rounded-sm border border-cyan-500/35 bg-[#121920] p-2.5 space-y-2">
-        <div className="flex items-center justify-between">
-          <div className="text-[10px] font-mono uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
-            <Film className="w-3.5 h-3.5" />
-            Live ONNX Feed
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setTargetScope('full')}
-              className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
-                targetScope === 'full'
-                  ? 'bg-cyan-400 text-[#09090b] font-semibold'
-                  : 'bg-[#1c252e] text-zinc-400 hover:text-white'
-              }`}
-            >
-              Full Map
-            </button>
-            <button
-              type="button"
-              onClick={() => setTargetScope('camera')}
-              className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
-                targetScope === 'camera'
-                  ? 'bg-cyan-400 text-[#09090b] font-semibold'
-                  : 'bg-[#1c252e] text-zinc-400 hover:text-white'
-              }`}
-              title={selectedCam ? `Project onto ${selectedCam.name}` : 'Project onto selected camera'}
-            >
-              Cam Zone
-            </button>
-          </div>
+        <div className="text-[10px] font-mono uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+          <Film className="w-3.5 h-3.5" />
+          Camera / Video Feed
         </div>
 
         <input
@@ -308,13 +276,13 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
           </button>
           <button
             type="button"
-            onClick={() => void handleSyncRustSim()}
+            onClick={() => void handlePredictCrowd()}
             disabled={ingestBusy}
-            className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-sm bg-[#1f242c] hover:bg-[#2a313c] border border-white/10 text-zinc-200 text-[10px] font-medium disabled:opacity-50"
-            title="Pull live heatmap from Rust simulator (:3001)"
+            title="Predict crowd density using the median of Normal and Exploration modes"
+            className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-sm bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-[10px] font-medium disabled:opacity-50"
           >
-            <Cpu className="w-3 h-3 text-emerald-400" />
-            Sync Sim
+            <TrendingUp className="w-3 h-3" />
+            Crowd Forecast
           </button>
         </div>
 
@@ -368,7 +336,7 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
               className="w-full h-24 object-cover rounded border border-white/10"
             />
             <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-mono text-cyan-300 flex items-center gap-1">
-              <ImageIcon className="w-2.5 h-2.5" /> ONNX frame
+              <ImageIcon className="w-2.5 h-2.5" /> Analyzed frame
             </span>
           </div>
         )}
@@ -382,8 +350,7 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
 
       {error && !data && (
         <div className="rounded-sm border border-amber-500/35 bg-amber-950/20 p-3 text-[11px] text-amber-200 space-y-2">
-          <div className="font-semibold">Statistics backend offline ({STATS_BASE_URL})</div>
-          <div className="text-[10px] text-amber-200/80">{error}</div>
+          <div className="font-semibold">Safety analytics offline</div>
           <button
             type="button"
             onClick={() => void fetchStats()}
@@ -396,28 +363,7 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
 
       {data && (
         <>
-          {/* Header + Mode Badges */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9px] font-mono uppercase text-cyan-300">
-                vision:{data.vision_mode}
-              </span>
-              <span className="px-1.5 py-0.5 rounded bg-zinc-700/40 border border-zinc-600/40 text-[9px] font-mono uppercase text-zinc-300">
-                {data.source || 'seeded'} · #{data.tick}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void fetchStats()}
-              disabled={loading}
-              className="p-1 rounded bg-[#27272c] hover:bg-[#34343b] text-[#b4b4bc] hover:text-white disabled:opacity-40"
-              title="Refresh statistics"
-            >
-              <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-
-          {/* CAD Safety Audit + Fruin Level */}
+          {/* Venue Safety Score */}
           <div className="rounded-sm border border-[#363638] bg-[#18181b] p-2.5 space-y-2">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
@@ -427,7 +373,7 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
                   <ShieldAlert className="w-4 h-4 text-red-400" />
                 )}
                 <span className="text-xs font-semibold text-white">
-                  CAD Safety {Math.round(data.safety_report.score_0_to_100)}/100
+                  Venue Safety {Math.round(data.safety_report.score_0_to_100)}/100
                 </span>
               </div>
               <span
@@ -471,7 +417,7 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
           {(data.safety_report.violations.length > 0 || data.safety_report.warnings.length > 0) && (
             <div className="space-y-1">
               <div className="text-[10px] font-mono uppercase tracking-wider text-[#8e8e94]">
-                CAD Findings ({data.safety_report.violations.length} violations,{' '}
+                Safety Findings ({data.safety_report.violations.length} issues,{' '}
                 {data.safety_report.warnings.length} warnings)
               </div>
               {data.safety_report.violations.slice(0, 3).map((v, idx) => (
@@ -540,7 +486,7 @@ export function LiveStatisticsTab({ tick }: { tick: number }) {
           {copilot && (
             <div className="rounded-sm border border-cyan-500/30 bg-[#101820] p-2.5 space-y-1.5 text-[11px]">
               <div className="text-[10px] font-mono uppercase text-cyan-300">
-                Copilot ({copilot.mode})
+                Assistant
               </div>
               <p className="text-zinc-200 leading-relaxed">{copilot.reply}</p>
               {copilot.actions.slice(0, 3).map((a, i) => (

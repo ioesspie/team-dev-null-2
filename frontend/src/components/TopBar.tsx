@@ -70,14 +70,11 @@ export function TopBar() {
       setLiveAppUrl('/live/');
       return;
     }
-    // In dev mode, prefer standalone `live` app (:5174 or :5175)
-    fetch('http://localhost:5174', { mode: 'no-cors', cache: 'no-store' })
-      .then(() => setLiveAppUrl('http://localhost:5174'))
-      .catch(() => {
-        fetch('http://localhost:5175', { mode: 'no-cors', cache: 'no-store' })
-          .then(() => setLiveAppUrl('http://localhost:5175'))
-          .catch(() => setLiveAppUrl('/live/'));
-      });
+    // In dev mode, prefer standalone `live` app (:5175); otherwise use unified Rust :3001/live/
+    // (Never route to :5174, which is the presentation dashboard.)
+    fetch('http://localhost:5175', { mode: 'no-cors', cache: 'no-store' })
+      .then(() => setLiveAppUrl('http://localhost:5175'))
+      .catch(() => setLiveAppUrl('http://localhost:3001/live/'));
   }, []);
 
   useEffect(() => {
