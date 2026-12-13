@@ -16,3 +16,6 @@ dashboard/node_modules/
 dashboard/dist/
 dashboard/.vite/
 
+# Local deploy script
+scripts/deploy-oracle.sh
+
