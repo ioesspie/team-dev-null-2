@@ -610,30 +610,12 @@ export function adaptSimulatorLayoutToVenue(
   const clampCellX = (m: number) => Math.max(2, Math.min(GRID_W - 3, Math.round(m / CELL_M)));
   const clampCellY = (m: number) => Math.max(2, Math.min(GRID_H - 3, Math.round(m / CELL_M)));
 
-  const builderGates = adaptedCad.gates.slice(0, 4).map((g, idx) => ({
+  const ambulanceGates = adaptedCad.gates.slice(0, 4).map((g, idx) => ({
     id: g.id || `builder-gate-${idx + 1}`,
     name: g.name || `Gate ${idx + 1}`,
     cell: { x: clampCellX(g.x), y: clampCellY(g.y) },
     preferredCorridor: (['C1', 'C2', 'C3'][idx % 3] as 'C1' | 'C2' | 'C3'),
   }));
-
-  const ambulanceGates =
-    builderGates.length > 0
-      ? builderGates
-      : [
-          {
-            id: 'entry-west',
-            name: 'West Entry',
-            cell: { x: 4, y: Math.round(GRID_H * 0.5) },
-            preferredCorridor: 'C1' as const,
-          },
-          {
-            id: 'entry-east',
-            name: 'East Entry',
-            cell: { x: GRID_W - 5, y: Math.round(GRID_H * 0.5) },
-            preferredCorridor: 'C2' as const,
-          },
-        ];
 
   // Derive medical posts strictly from Builder medics (no Beach Please sample posts)
   const medicalPosts = adaptedCad.guards

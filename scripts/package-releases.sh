@@ -17,15 +17,12 @@ echo "==> 2. Building CAD Builder & Simulator (frontend) for desktop root (/)...
   npx vite build --base=/ --outDir "$WORK/builder_dist"
 )
 
-echo "==> 3. Building Standalone Live Ops Workspace for /live/..."
+echo "==> 3. Building Standalone Live Ops & AI Studio (live/) for /live/..."
 (
-  cd "$ROOT/dashboard"
-  VITE_DATA_MODE=live \
-  VITE_API_BASE_URL=http://localhost:3001 \
+  cd "$ROOT/live"
+  VITE_LIVE_API_BASE_URL=http://localhost:3001 \
   npx vite build --base=/live/ --outDir "$WORK/live_dist"
 )
-# Strip website-only assets (downloads, ONNX vision weights/wasm, samples) from desktop Live Ops
-rm -rf "$WORK/live_dist/downloads" "$WORK/live_dist/models" "$WORK/live_dist/ort" "$WORK/live_dist/samples" "$WORK/live_dist/assets/"*ort*
 
 mkdir -p "$DIST_OUT"
 rm -f "$DIST_OUT/Tidewatch-macOS.zip" "$DIST_OUT/Tidewatch-Windows.zip" "$DIST_OUT/Tidewatch-Ubuntu-Linux.tar.gz"

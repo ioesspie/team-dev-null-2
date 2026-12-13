@@ -4,6 +4,7 @@ export interface AppConfig {
   dataMode: DataMode;
   apiBaseUrl: string;
   simulatorUrl: string;
+  liveAppUrl: string;
   densitySourceUnits: DensitySourceUnits;
 }
 
@@ -29,5 +30,6 @@ export const APP_CONFIG: AppConfig = {
   dataMode: parseDataMode(import.meta.env.VITE_DATA_MODE),
   apiBaseUrl: (import.meta.env.VITE_API_BASE_URL || 'http://localhost:3001').replace(/\/+$/, ''),
   simulatorUrl: import.meta.env.VITE_SIMULATOR_URL || 'http://localhost:5173/?embed=true',
+  liveAppUrl: import.meta.env.VITE_LIVE_APP_URL || 'http://localhost:5175/?embed=true',
   densitySourceUnits: parseDensityUnits(import.meta.env.VITE_DENSITY_UNITS),
 };

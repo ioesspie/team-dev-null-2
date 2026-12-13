@@ -245,7 +245,7 @@ export function InspectorPanel() {
                           : gate.kind === 'exit'
                             ? 'Exit'
                             : gate.kind === 'spawn'
-                              ? 'Spawn Point'
+                              ? 'Entrance'
                               : gate.kind === 'parking'
                                 ? 'Parking Spot'
                                 : 'Queue'
@@ -1012,8 +1012,8 @@ export function InspectorPanel() {
                   />
                   <p className="text-[10px] text-[#7c7c82] leading-relaxed -mt-1">
                     {gate.kind === 'parking'
-                      ? 'Attendees arrive from their parked cars (split by arrival rate across parking & spawn points) and walk back here to drive home during leaving hours.'
-                      : 'Once any spawn point or parking lot exists, people arrive only there (split by their rates) instead of along the land edges. Width sets how spread out the arrivals are.'}
+                      ? 'Attendees arrive from their parked cars (split by arrival rate across parking & entrances) and walk back here to drive home during leaving hours.'
+                      : 'Once any entrance or parking lot exists, people arrive only there (split by their rates) instead of along the land edges. Width sets how spread out the arrivals are.'}
                   </p>
                 </>
               )}

@@ -248,10 +248,12 @@ def _get_latest_tick_index(year: VenueYear) -> int:
 app.include_router(
     create_live_compat_router(
         load_or_compute_tick=_load_or_compute_tick,
+        load_or_init_layout=_load_or_init_layout,
         get_latest_tick_index=_get_latest_tick_index,
         get_modes=lambda: (
             vision_adapter.resolve_active_mode(tick=0),
             llm_adapter.resolve_active_mode(),
         ),
+        vision_adapter=vision_adapter,
     )
 )

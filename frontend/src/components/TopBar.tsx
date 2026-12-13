@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { saveRecentProject } from '../services/recents';
 import { simClient } from '../services/simClient';
+import { syncLiveLayout } from '../services/statsClient';
 import { isEmbedMode, type SimLayerVisibility, useFestivalStore } from '../store/useFestivalStore';
 import type { FestivalLayout, FestivalScenario } from '../types/festival';
 import { PhotoImportModal } from './PhotoImportModal';
@@ -64,13 +65,18 @@ export function TopBar() {
 
   useEffect(() => {
     if (import.meta.env.VITE_DESKTOP_APP === 'true' || import.meta.env.VITE_LIVE_URL) return;
-    // Prefer standalone `live` app (:5175) when running; otherwise use standalone Live Studio on :5174/?app=live
-    fetch('http://localhost:5175', { mode: 'no-cors', cache: 'no-store' })
-      .then(() => setLiveAppUrl('http://localhost:5175'))
+    // If served from the unified Rust backend (:3001), Live Ops is hosted at /live/
+    if (window.location.port === '3001') {
+      setLiveAppUrl('/live/');
+      return;
+    }
+    // In dev mode, prefer standalone `live` app (:5174 or :5175)
+    fetch('http://localhost:5174', { mode: 'no-cors', cache: 'no-store' })
+      .then(() => setLiveAppUrl('http://localhost:5174'))
       .catch(() => {
-        const dashboardUrl =
-          (import.meta.env.VITE_DASHBOARD_URL as string | undefined) || 'http://localhost:5174';
-        setLiveAppUrl(`${dashboardUrl.replace(/\/+$/, '')}/?app=live&mode=live`);
+        fetch('http://localhost:5175', { mode: 'no-cors', cache: 'no-store' })
+          .then(() => setLiveAppUrl('http://localhost:5175'))
+          .catch(() => setLiveAppUrl('/live/'));
       });
   }, []);
 
@@ -534,11 +540,12 @@ export function TopBar() {
           <button
             onClick={() => {
               simClient.loadLayout(layout);
+              void syncLiveLayout(layout);
               const payload = encodeURIComponent(
                 JSON.stringify({ name: projectName || 'Builder Layout', layout }),
               );
-              if (import.meta.env.VITE_DESKTOP_APP === 'true') {
-                window.location.href = `/live#layout=${payload}`;
+              if (import.meta.env.VITE_DESKTOP_APP === 'true' || liveAppUrl.startsWith('/')) {
+                window.location.href = `/live/#layout=${payload}`;
                 return;
               }
               const sep = liveAppUrl.includes('#') ? '&' : '#';

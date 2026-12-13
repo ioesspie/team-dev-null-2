@@ -106,7 +106,7 @@ const CATEGORIES: ToolCategory[] = [
     options: [
       {
         id: 'gate_spawn',
-        label: 'Spawn Point',
+        label: 'Entrance',
         desc: 'Where people arrive · set arrivals/sec in the inspector',
         shortcut: 'E',
         icon: DoorOpen,

@@ -46,7 +46,11 @@ export function LiveTopBar() {
   const peakRisk = classifyRisk(peakDensity);
   const criticalCount = alerts.filter((a) => a.severity === 'critical').length;
 
-  const simBaseUrl = import.meta.env?.VITE_SIMULATOR_URL || 'http://localhost:5173';
+  const isUnifiedServe =
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/live');
+  const simBaseUrl = isUnifiedServe
+    ? '/'
+    : import.meta.env?.VITE_SIMULATOR_URL || 'http://localhost:5173';
   const backParams = new URLSearchParams();
   backParams.set('from', 'live');
   if (selectedZoneId) backParams.set('zone', selectedZoneId);
@@ -73,25 +77,33 @@ export function LiveTopBar() {
     },
   }[sourceStatus];
 
+  const isEmbedded =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('embed') === 'true';
+
   return (
     <header className="h-11 shrink-0 border-b border-white/[0.08] bg-[#121216] px-3 flex items-center justify-between gap-2 select-none">
-      {/* Left: Brand + Back to Simulator + Mode Badge */}
+      {/* Left: Brand + Back to Simulator (hidden when embedded in Dashboard) + Mode Badge */}
       <div className="flex items-center gap-2 min-w-0">
-        <div className="flex items-center gap-1.5 pr-2 border-r border-[#333333] text-[#e5e5e5]">
-          <TidewatchLogo className="w-5 h-5 shrink-0" />
-          <span className="text-[11px] font-semibold tracking-[0.16em] hidden lg:inline">
-            TIDEWATCH
-          </span>
-        </div>
+        {!isEmbedded && (
+          <>
+            <div className="flex items-center gap-1.5 pr-2 border-r border-white/[0.08] text-[#e5e5e5]">
+              <TidewatchLogo className="w-5 h-5 shrink-0" />
+              <span className="text-[11px] font-semibold tracking-[0.16em] hidden lg:inline">
+                TIDEWATCH
+              </span>
+            </div>
 
-        <a
-          href={backToSimUrl}
-          title="Return to CAD & Crowd Physics Simulator (preserves session)"
-          className="px-2 py-1 rounded-sm bg-[#161618] border border-[#34343a] text-[11px] text-[#cccccc] hover:text-white hover:border-[#55555c] flex items-center gap-1 transition"
-        >
-          <ArrowLeft className="w-3 h-3" />
-          <span className="hidden sm:inline">Simulator</span>
-        </a>
+            <a
+              href={backToSimUrl}
+              title="Return to CAD & Crowd Physics Simulator (preserves session)"
+              className="px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.1] text-[11px] text-zinc-200 hover:text-white hover:border-white/[0.22] flex items-center gap-1 transition"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span className="hidden sm:inline">Builder</span>
+            </a>
+          </>
+        )}
 
         {/* Subtle but unmistakable LIVE / MOCK / REPLAY indicator */}
         <div

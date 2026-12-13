@@ -3009,7 +3009,7 @@ export function BlueprintCanvas() {
             : isExit
               ? `EXIT ${g.width}m`
               : isSpawn
-                ? `${/spawn/i.test(g.name || '') ? g.name.toUpperCase() : `SPAWN · ${(g.name || '').toUpperCase()}`} · ${g.spawn_rate} p/s`
+                ? `${/entrance/i.test(g.name || '') ? g.name.toUpperCase() : `ENTRANCE · ${(g.name || '').toUpperCase()}`} · ${g.spawn_rate} p/s`
                 : `QUEUE ${g.width}m`) + gateCountSuffix,
           0,
           0,
@@ -5687,7 +5687,7 @@ export function BlueprintCanvas() {
         const spawnCount = store.layout.gates.filter((g) => g.kind === 'spawn').length;
         store.addGate({
           id: uid('spawn'),
-          name: `Spawn ${spawnCount + 1}`,
+          name: `Entrance ${spawnCount + 1}`,
           kind: 'spawn',
           x: sitePt.x,
           y: sitePt.y,

@@ -131,6 +131,16 @@ export async function analyzeTidewatchLayout(
   return res.json();
 }
 
+export async function syncLiveLayout(layout: FestivalLayout): Promise<void> {
+  await fetch(`${STATS_API_URL}/api/live/layout`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(layout),
+  }).catch(() => {
+    // Non-fatal if statistics backend is offline
+  });
+}
+
 export async function runCadCopilot(
   venueLayout: Record<string, unknown>,
   metrics: SpatialMetricsSummary | null,

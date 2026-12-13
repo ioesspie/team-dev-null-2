@@ -13,6 +13,7 @@ import { TopBar } from './components/TopBar';
 import { useTidewatchData } from './hooks/useTidewatchData';
 import type { AppView } from './types/contracts';
 import { BusinessAdsView } from './views/BusinessAdsView';
+import { EmbeddedLiveView } from './views/EmbeddedLiveView';
 import { HomeView } from './views/HomeView';
 import { LiveOpsView } from './views/LiveOpsView';
 import { ModelProofView } from './views/ModelProofView';
@@ -238,79 +239,85 @@ function DashboardStoryApp() {
 
             <ScrollStage accent="emerald">
               <div className="h-[78vh] min-h-[600px] max-h-[840px] flex flex-col overflow-hidden">
-                {/* Contextual sync bar shown ONLY in LIVE mode when user may switch between Simulator JSON and Sample */}
-                {data.dataMode === 'live' && (
-                  <div className="h-[36px] shrink-0 bg-[#121216] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-3 text-[11px]">
-                    <div className="flex items-center gap-2 font-mono text-[10px] text-emerald-400">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      <span>
-                        {data.sampleOverride
-                          ? 'BEACH PLEASE SAMPLE OVERRIDE (SIMULATOR SAFE)'
-                          : data.liveSimSource === 'rust-live'
-                            ? 'STREAMING LIVE FROM RUST ENGINE'
-                            : 'SYNCED WITH SIMULATOR LAYOUT'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {!data.sampleOverride ? (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmSampleOpen(true)}
-                          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/12 hover:bg-amber-500/22 border border-amber-500/35 text-[10px] font-mono text-amber-300 transition-colors cursor-pointer"
-                        >
-                          <FileDown className="w-3 h-3" />
-                          <span>Load Sample Venue</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={data.restoreFromSimulator}
-                          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/12 hover:bg-emerald-500/22 border border-emerald-500/35 text-[10px] font-mono text-emerald-300 transition-colors cursor-pointer"
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>Restore Simulator Layout</span>
-                        </button>
+                <EmbeddedLiveView
+                  fallback={
+                    <>
+                      {/* Contextual sync bar shown ONLY in LIVE mode when using built-in fallback */}
+                      {data.dataMode === 'live' && (
+                        <div className="h-[36px] shrink-0 bg-[#121216] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-3 text-[11px]">
+                          <div className="flex items-center gap-2 font-mono text-[10px] text-emerald-400">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                            <span>
+                              {data.sampleOverride
+                                ? 'BEACH PLEASE SAMPLE OVERRIDE (SIMULATOR SAFE)'
+                                : data.liveSimSource === 'rust-live'
+                                  ? 'STREAMING LIVE FROM RUST ENGINE'
+                                  : 'SYNCED WITH SIMULATOR LAYOUT'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {!data.sampleOverride ? (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmSampleOpen(true)}
+                                className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/12 hover:bg-amber-500/22 border border-amber-500/35 text-[10px] font-mono text-amber-300 transition-colors cursor-pointer"
+                              >
+                                <FileDown className="w-3 h-3" />
+                                <span>Load Sample Venue</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={data.restoreFromSimulator}
+                                className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/12 hover:bg-emerald-500/22 border border-emerald-500/35 text-[10px] font-mono text-emerald-300 transition-colors cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>Restore Simulator Layout</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       )}
-                    </div>
-                  </div>
-                )}
 
-                <LiveOpsView
-                  venue={data.venue}
-                  venueLoading={data.venueLoading}
-                  venueError={data.venueError}
-                  frameError={data.frameError}
-                  onRetryLoad={data.retryLoad}
-                  dataMode={
-                    data.dataMode === 'live' &&
-                    !data.sampleOverride &&
-                    data.liveSimSource === 'rust-live'
-                      ? 'live'
-                      : data.dataMode === 'live'
-                        ? 'mock'
-                        : data.dataMode
+                      <LiveOpsView
+                        venue={data.venue}
+                        venueLoading={data.venueLoading}
+                        venueError={data.venueError}
+                        frameError={data.frameError}
+                        onRetryLoad={data.retryLoad}
+                        dataMode={
+                          data.dataMode === 'live' &&
+                          !data.sampleOverride &&
+                          data.liveSimSource === 'rust-live'
+                            ? 'live'
+                            : data.dataMode === 'live'
+                              ? 'mock'
+                              : data.dataMode
+                        }
+                        followLive={data.followLive}
+                        onToggleFollowLive={data.toggleFollowLive}
+                        timeline={data.timeline}
+                        sparkline={data.sparkline}
+                        currentTimeS={data.currentTimeS}
+                        onSeek={data.seekTo}
+                        onJumpPlus5Min={data.jumpPlus5Min}
+                        isPlaying={data.isPlaying}
+                        onTogglePlay={() => data.setIsPlaying((p) => !p)}
+                        speed={data.speed}
+                        onChangeSpeed={data.setSpeed}
+                        densityFrame={data.densityFrame}
+                        zonesMetrics={data.zonesMetrics}
+                        alerts={data.alerts}
+                        activeRoute={data.activeRoute}
+                        routeLoading={data.routeLoading}
+                        routeError={data.routeError}
+                        selectedAlternativeId={data.selectedAlternativeId}
+                        onSelectAlternative={data.setSelectedAlternativeId}
+                        onPlaceIncident={data.placeIncident}
+                        onClearIncident={data.clearIncident}
+                      />
+                    </>
                   }
-                  followLive={data.followLive}
-                  onToggleFollowLive={data.toggleFollowLive}
-                  timeline={data.timeline}
-                  sparkline={data.sparkline}
-                  currentTimeS={data.currentTimeS}
-                  onSeek={data.seekTo}
-                  onJumpPlus5Min={data.jumpPlus5Min}
-                  isPlaying={data.isPlaying}
-                  onTogglePlay={() => data.setIsPlaying((p) => !p)}
-                  speed={data.speed}
-                  onChangeSpeed={data.setSpeed}
-                  densityFrame={data.densityFrame}
-                  zonesMetrics={data.zonesMetrics}
-                  alerts={data.alerts}
-                  activeRoute={data.activeRoute}
-                  routeLoading={data.routeLoading}
-                  routeError={data.routeError}
-                  selectedAlternativeId={data.selectedAlternativeId}
-                  onSelectAlternative={data.setSelectedAlternativeId}
-                  onPlaceIncident={data.placeIncident}
-                  onClearIncident={data.clearIncident}
                 />
               </div>
             </ScrollStage>
